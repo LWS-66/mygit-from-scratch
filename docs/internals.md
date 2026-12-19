@@ -165,8 +165,10 @@ tree 对象的每一项是：
 差异生成细节（`backend/mygit/diff.py`）：
 
 - 文本判定：合法 UTF-8 且不含 NUL 字节；否则按二进制处理（`binary: true`，`patch: ""`，增删行数为 0）；
-- 用 `difflib.unified_diff` 生成标准 `diff --git` / `---` / `+++` / `@@` 文本；
-- 增删行数从 hunk 中统计（不把 `---` / `+++` 文件头误算成删除/新增）；
+- 用 `difflib.unified_diff` 生成标准 `diff --git` / `---` / `+++` / `@@` 文本；文本行按 `splitlines(keepends=True)` 保留行尾；
+- 仅 mode 变化（内容相同，如 `100644` → `100755`）也视为 modified：patch 输出 `diff --git` + `old mode` / `new mode`，不含 hunk，增删行数为 0；
+- 文件末尾缺少换行时，按 Git 习惯在对应 `-` / `+` 行后输出 `\ No newline at end of file`；
+- 增删行数从 hunk 中统计（不把 `---` / `+++` 文件头或 `\ No newline` 行误算成删除/新增）；
 - `patch` 超过 200,000 字节时截断（`truncated: true`），统计值仍为完整值；
 - 根提交与空树比较（全部 added）；merge 提交与**第一父提交**比较；
 - 不做重命名检测（可选项）：重命名会表现为 `deleted` + `added`。前端两种都兼容。
@@ -188,14 +190,15 @@ mygit web（Python 标准库 ThreadingHTTPServer，只读）
 - **API 契约**：见 [`docs/api-contract.md`](./api-contract.md)，前端/后端并行实现时以它为准；示例见 [`docs/api-mock.json`](./api-mock.json)。
 - **静态资源**：`mygit web` 默认托管 `frontend/dist`；未构建时页面返回 503 提示（API 仍可用）。
 - **前端路由**：`/` 提交图、`/commit/:hash` 提交详情、`/tree/:rev?path=...` 文件树；后端对无扩展名的非 API 路径回退 `index.html`。
-- **提交图布局**：前端 `src/lib/graph.ts` 是纯函数——根据拓扑序和 `parents` 分配 lane，画直线/分叉/合并边；父提交不在当前 `limit` 列表内时忽略该边，不崩溃。
+- **提交图布局**：前端 `src/lib/graph.ts` 是纯函数——先按拓扑序给每个提交分配 lane，再**按每个父子关系生成一条直接边**（`from`/`to` 就是子提交与父提交节点，边从子节点坐标直接连到父节点坐标，跨多行画竖线或斜线汇入）；merge 的每个父提交各得一条边（`parentIndex` 0/1/…）。父提交不在当前 `limit` 列表内时标记 `dangling: true`，不绘制、不崩溃。
 
 ### 安全与边界
 
 - 只监听 `127.0.0.1`（可通过 `--host` 改）；无鉴权，适合本地使用；
 - 静态文件只允许读取 `frontend/dist` 内路径，拒绝 `..`、`%2e%2e`、反斜杠、NUL；
 - API 的 `path` 参数拒绝绝对路径与 `..`；
-- 只接受 GET/OPTIONS；其他方法返回 405 JSON（CORS 允许本地开发端口）。
+- 只接受 GET/OPTIONS；其他方法返回 405 JSON（带 `Allow: GET, OPTIONS`）；
+- **CORS 默认关闭**：默认任何响应都不带 `Access-Control-Allow-Origin`，只允许同源页面（`mygit web` 托管的前端）或 Vite 开发代理访问；确需跨源时用 `--allow-origin ORIGIN`（可重复）或 `MYGIT_CORS_ORIGINS`（逗号分隔）配置**精确来源白名单**，仅命中时才回显该 `Origin` 并带 `Vary: Origin`，其它来源（含 `Origin: null` 与恶意站点）一律不带 CORS 头。
 
 ## 8. 与真实 Git 的兼容边界
 
@@ -210,7 +213,24 @@ mygit web（Python 标准库 ThreadingHTTPServer，只读）
 | packfile **写入** | ❌ | 只读支持；mygit 写 loose objects |
 | 重命名检测 | ❌ | 表达为 deleted + added |
 | submodule（gitlink 160000） | ❌ | 读取时忽略 |
+| `.gitignore` 规则 | ❌ | 不读取 `.gitignore`；`add` 会纳入除 `.git` 外的全部工作区文件（无忽略规则） |
+| 符号链接（mode `120000`） | ⚠️ | POSIX：显式 `add` 用链接本身路径 + `readlink` 目标字节写入 blob（不解引用）；checkout 可按 mode 创建链接。Windows 无 symlink 权限时 checkout 明确报错，不静默降级成普通文件 |
+| linked worktree 提交 | ⚠️ | 可读取与提交；`.git` 文件由保留路径守卫排除，不会被暂存/写入 tree；mygit 暂存区是每 worktree 独立的简化 JSON，与真实 `git status` 不互通 |
+| checkout 本地修改保护 | ⚠️ | v0.1 简化策略：staged/unstaged 任一非空即拒绝切换，不覆盖或丢弃未提交修改 |
+| Web API 跨域 | 🔒 | 默认不发送 CORS 头；仅显式精确来源白名单（`--allow-origin` / `MYGIT_CORS_ORIGINS`）可跨源读取 |
 | 非 UTF-8 路径/内容 | ⚠️ | 路径以替换字符显示；内容按二进制兜底 |
+
+### v0.1.1 加固与修复
+
+- **checkout**：存在 staged/unstaged 修改时拒绝切换；`checkout -b` 的所有校验先于任何写入，失败不会留下新分支或半改的工作区。
+- **保留路径**：`.git`（任意层同名文件/目录）不会被 `add`/`status`/tree 接受；linked worktree 的 `.git` 文件不再被误暂存。
+- **add**：`add .` 与目录 pathspec 会暂存已删除的已跟踪文件（清理范围内 index 条目）。
+- **Web CORS**：移除 `Access-Control-Allow-Origin: *`；默认不发 CORS 头，仅保留精确来源白名单。
+- **cat-file**：`-t/-p/-s` 对 annotated tag 返回 tag 对象本身（与真实 git 一致）；`log`/`diff`/`checkout`/Web API 仍 peel 到 commit。
+- **diff**：mode-only 变化输出 `old mode`/`new mode`；文本保留换行并输出 `\ No newline at end of file`；增删统计与截断保持正确。
+- **符号链接**：POSIX 可暂存链接本身（mode `120000`）；Windows 无法创建链接时 checkout 明确报错而非写普通文件。
+- **提交图**：改为“每个父子关系一条直接边”，跨多行竖线/斜线汇入目标节点（覆盖分叉汇聚、merge、截断）。
+- **Web 前端**：消除提交图 `<li>` 嵌套警告；`?branch=<tag|hash>` 时“浏览文件树”指向目标 commit 而非 `HEAD` 分支。
 
 ## 9. 代码地图
 
@@ -223,9 +243,9 @@ backend/
     index.py     # 简化暂存区（JSON）
     diff.py      # 文本判定、unified diff、增删统计、截断
     repo.py      # 仓库发现、图/详情/树/对象数据层、add/status/commit/branch/checkout/diff
-    web.py       # HTTP 服务、API 路由、静态资源/SPA、CORS、错误格式
+    web.py       # HTTP 服务、API 路由、静态资源/SPA、可选 CORS 白名单、错误格式
     cli.py       # argparse CLI 与输出格式
-  tests/         # 58 个 unittest（对象/CLI/Web/packfile/worktree/bare）
+  tests/         # 144 个 unittest（对象/CLI/Web/packfile/worktree/bare/安全与回归）
 frontend/        # Vite + React + TypeScript 可视化（见 frontend/README.md）
 docs/            # 需求、API 契约、mock、本文件、logo
 ```

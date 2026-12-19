@@ -7,7 +7,7 @@
 
 - **服务**：`mygit web --repo <path>` 启动的本地只读 HTTP 服务，默认 `http://127.0.0.1:8765`。
 - **接口前缀**：`/api`。前端必须使用相对路径（如 `fetch('/api/repo')`），禁止写死 host/port。
-- **协议**：仅 `GET`（`OPTIONS` 用于 CORS 预检）；无鉴权；只读，无写接口。
+- **协议**：仅 `GET`（`OPTIONS` 用于 CORS 预检/能力探测）；无鉴权；只读，无写接口。
 - **数据格式**：`application/json; charset=utf-8`；UTF-8 文本。
 - **兼容原则**：
   - 下文字段为**必返字段**；服务端可追加新字段，前端必须忽略不认识的字段。
@@ -15,7 +15,8 @@
   - 所有 hash 为 40 位小写十六进制；`short` 固定为 hash 前 7 位。
   - 时间字段为带时区偏移的 ISO 8601 字符串，例如 `2026-12-19T14:30:00+08:00`；前端用 `new Date(value)` 解析。
   - 路径统一为仓库内相对 POSIX 路径（`/` 分隔），不带首尾斜杠；根目录为 `""`。路径可能包含中文、空格、`#`、`?` 等，**一律用 `encodeURIComponent` 编码**后放入 query 或 path。
-- **CORS**：API 响应带 `Access-Control-Allow-Origin: *`、`Access-Control-Allow-Methods: GET, OPTIONS`、`Access-Control-Allow-Headers: Content-Type`。`OPTIONS /api/*` 返回 `204`。
+- **CORS**：默认**不发送任何 CORS 头**（同源页面与 Vite 开发代理都不需要 CORS）。仅当启动时通过 `--allow-origin ORIGIN`（可重复）或环境变量 `MYGIT_CORS_ORIGINS`（逗号分隔）配置了来源白名单，且请求 `Origin` 与白名单**精确匹配**（`*` 永远不是通配）时，才回显 `Access-Control-Allow-Origin: <origin>` 并附 `Vary: Origin`；`OPTIONS` 命中时另带 `Access-Control-Allow-Methods: GET, OPTIONS`、`Access-Control-Allow-Headers: Content-Type`、`Access-Control-Max-Age: 600`。未命中、无 `Origin` 或恶意来源不返回任何 CORS 头。策略对正常、错误与 405 响应一致；显式 `--allow-origin` 优先于环境变量。
+- **OPTIONS**：`OPTIONS /api` 与 `OPTIONS /api/*` 始终返回 `204` 且带 `Allow: GET, OPTIONS`（CORS 配置只影响是否附加上述 CORS 头）；非 `/api` 的 `OPTIONS` 也返回 `204`，但无 `Allow`。
 - **缓存**：API 响应带 `Cache-Control: no-store`。
 
 ## 1. 错误格式
@@ -39,7 +40,7 @@
 | 400 | `invalid_request` | 缺参数、参数非法、`limit` 越界、hash 前缀过短或有歧义、`path` 含 `..`、`path` 指向文件却请求 tree |
 | 400 | `not_a_git_repo` | `--repo` 或当前目录不是 Git 仓库 |
 | 404 | `not_found` | 未知 API 路由、未知 rev/branch/tag/对象、路径不存在、文件中不存在该变更 |
-| 405 | `method_not_allowed` | `/api/*` 上使用 GET/OPTIONS 以外的方法（响应带 `Allow: GET, OPTIONS`） |
+| 405 | `method_not_allowed` | `/api/*` 上使用 GET/OPTIONS 以外的方法（响应带 `Allow: GET, OPTIONS`；CORS 头遵循统一来源白名单策略） |
 | 500 | `internal_error` | 未预期错误（消息不应泄露堆栈/本机敏感信息） |
 
 错误响应示例：
@@ -133,7 +134,7 @@ export interface CommitSummary {
 }
 
 export interface CommitsResponse {
-  /** 请求分支；未指定时为 HEAD 分支；detached 时为 null */
+  /** 请求的本地分支名；未指定/HEAD 时为 HEAD 分支；detached 或目标为 tag/hash（非本地分支）时为 null */
   branch: string | null;
   /** 所选目标的 commit hash；空仓库为 null */
   head: string | null;
@@ -246,7 +247,7 @@ export interface ObjectResponse {
 export interface HealthResponse {
   status: "ok";
   name: "mygit";
-  version: "0.1.0";
+  version: "0.1.1";
   api_version: 1;
 }
 
@@ -266,7 +267,7 @@ export interface ErrorResponse {
 服务存活探针。
 
 ```json
-{"status":"ok","name":"mygit","version":"0.1.0","api_version":1}
+{"status":"ok","name":"mygit","version":"0.1.1","api_version":1}
 ```
 
 ### 4.2 `GET /api/repo`
@@ -341,6 +342,7 @@ export interface ErrorResponse {
 - 截断时，`parents` 仍可能引用未出现在 `commits` 中的 hash；**前端必须容忍**（不画该边，不能崩溃）。
 - `refs`：指向该 commit 的分支（先）与标签（后），各自按 name 升序。
 - `is_head`：该 commit 是否等于仓库当前 HEAD 的 commit（与 `branch` 查询无关）。
+- `branch` 与 `head`：`branch` 是**本地分支名**（省略/空串/`HEAD` 时为当前 HEAD 分支，detached 时为 `null`）；当 `branch` 查询指向 tag 或 commit hash 时 `branch` 为 `null`，`head` 始终是解析后的目标 commit hash（前端据此把“浏览文件树”等入口指向正在查看的目标）。
 - 空仓库且未指定 `branch`：`200`，`branch = head.branch`，`head = null`，`total = 0`，`commits = []`；前端展示空态。
 - 空仓库且指定了 `branch`：该分支不存在 → `404 not_found`。
 - 未知分支 / 无此 rev → `404 not_found`。
@@ -407,6 +409,8 @@ export interface ErrorResponse {
 约定：
 
 - `patch` 为标准 unified diff：`diff --git a/<old> b/<new>`、`---`、`+++`、`@@ -a,b +c,d @@` 及 `+`/`-`/` ` 行；新增/删除文件可用 `/dev/null`。不要求 `index` 行。
+- **仅 mode 变化**（内容相同，如 `100644` → `100755`）：`status` 为 `modified`，`patch` 为 `diff --git a/<path> b/<path>` + `old mode <old>` + `new mode <new>`，不含 hunk，`additions`/`deletions` 均为 `0`、`binary: false`。mode 与内容同时变化时，mode 头后继续输出普通 hunk。
+- **末尾换行**：文本行保留原始换行；某侧最后一行缺少换行时，按 Git 习惯在该侧 `-`/`+`（或双方都无换行时的上下文）行后输出 `\ No newline at end of file`。该标记行不计入 `additions`/`deletions`。
 - 二进制：`binary: true`、`patch: ""`、`additions: 0`、`deletions: 0`。
 - 截断：`patch` 超过 200,000 字节时在字符边界截断，`truncated: true`；其余字段保持完整统计值。
 - `path` 缺失/为空 → `400 invalid_request`；`path` 不在该 commit 的 `files` 中 → `404 not_found`；未知 rev → `404 not_found`。

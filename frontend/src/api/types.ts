@@ -169,7 +169,7 @@ export interface ObjectResponse {
 export interface HealthResponse {
   status: "ok";
   name: "mygit";
-  version: "0.1.0";
+  version: "0.1.1";
   api_version: 1;
 }
 

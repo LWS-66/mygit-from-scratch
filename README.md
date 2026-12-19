@@ -89,6 +89,7 @@ mygit web --repo .
 > 也可以直接查看**任意真实 Git 仓库**（包括已经 `git gc` 打包过的）：
 > `.\mygit.cmd web --repo D:\some\repo`。
 > 常用参数：`--host 127.0.0.1`、`--port 8765`、`--no-open`、`--frontend <dist 目录>`。
+> 如需从其他本地端口直连 API，可加 `--allow-origin <origin>`（可重复）或设置环境变量 `MYGIT_CORS_ORIGINS`（逗号分隔）；默认不发送任何 CORS 头。
 
 ### 前端开发模式
 
@@ -132,15 +133,15 @@ git fsck                   # 无输出、退出码 0
 |---|---|
 | `mygit init [path]` | 初始化仓库（默认分支 `main`；拒绝覆盖已有 `.git`） |
 | `mygit hash-object [-w] <file>` | 计算 blob 哈希；`-w` 写入对象库 |
-| `mygit cat-file -t\|-p\|-s <object>` | 查看对象类型 / 内容 / 大小；支持 hash 前缀与 `HEAD`/分支/标签 |
-| `mygit add <path>...` | 加入暂存区（支持目录递归、`.`、删除暂存） |
+| `mygit cat-file -t\|-p\|-s <object>` | 查看对象类型 / 内容 / 大小；支持 hash 前缀与 `HEAD`/分支/标签（annotated tag 返回 tag 对象本身，与真实 `git cat-file` 一致） |
+| `mygit add <path>...` | 加入暂存区（支持目录递归、`.`、删除暂存；`add .` / 目录 pathspec 会暂存已删除的已跟踪文件） |
 | `mygit status` | 工作区 / 暂存区 / HEAD 三方比较 |
 | `mygit commit -m <msg> [--allow-empty]` | 生成 tree + commit，更新当前分支；支持多 `-m` |
 | `mygit log [--oneline] [--graph] [-n N]` | 提交历史；`--graph` 显示分叉/合并 |
 | `mygit branch [name]` | 列出分支 / 创建分支 |
-| `mygit checkout [-b] <target>` | 切换分支或 commit（detached HEAD）；`-b` 创建并切换 |
-| `mygit diff [--staged] [<rev>]` | 工作区↔暂存区 / HEAD↔暂存区 / 指定提交↔工作区 |
-| `mygit web [--repo PATH] [--host H] [--port P] [--no-open]` | 启动本地只读可视化服务 |
+| `mygit checkout [-b] <target>` | 切换分支或 commit（detached HEAD）；`-b` 创建并切换；存在 staged/unstaged 修改时拒绝切换，不覆盖本地修改 |
+| `mygit diff [--staged] [<rev>]` | 工作区↔暂存区 / HEAD↔暂存区 / 指定提交↔工作区（含 mode-only 与末尾换行变化） |
+| `mygit web [--repo PATH] [--host H] [--port P] [--no-open] [--allow-origin ORIGIN]...` | 启动本地只读可视化服务；默认不发送 CORS 头，`--allow-origin` 配置精确来源白名单 |
 
 **git 互操作速查**
 
@@ -160,11 +161,12 @@ git fsck                   # 无输出、退出码 0
 
 启动后打开 `http://127.0.0.1:8765/`：
 
-- **提交图 `/`**：DAG 泳道布局、merge 多父边、分支/标签/HEAD 徽标、分支切换、`limit` 50/100/200、`total`/`has_more`、空仓库引导；
-- **提交详情 `/commit/:hash`**：作者/时间/父提交/refs、文件变更列表、默认选中第一个文件并加载 diff、binary/truncated 提示；merge 提交相对第一父提交；
-- **文件树 `/tree/:rev?path=...`**：目录优先、面包屑、上一层、点击文件查看对象信息与带行号内容（binary 提示）；中文/空格路径正确编码；
+- **提交图 `/`**：DAG 泳道布局；**每个父子关系一条直接边**（跨行竖线/斜线汇入目标节点，分叉汇聚与 merge 都正确接入）、分支/标签/HEAD 徽标、分支切换、`limit` 50/100/200、`total`/`has_more`、空仓库引导；
+- **提交详情 `/commit/:hash`**：作者/时间/父提交/refs、文件变更列表、默认选中第一个文件并加载 diff、binary/truncated 提示、mode-only 与 `\ No newline at end of file` 展示；merge 提交相对第一父提交；
+- **文件树 `/tree/:rev?path=...`**：目录优先、面包屑、上一层、点击文件查看对象信息与带行号内容（binary 提示）；中文/空格路径正确编码；`?branch=<tag|hash>` 时“浏览文件树”指向当前查看的目标 commit；
 - 顶栏可切换分支；支持浏览器前进/后退与**刷新直达**（后端 SPA 回退）；
 - 只读浏览、API 相对路径 `/api`、无外部网络请求；深色开发者工具风格，响应式布局。
+- **CORS 默认关闭**：默认不发送任何 CORS 头（同源页面与 Vite 代理都不需要）；仅当通过 `--allow-origin` / `MYGIT_CORS_ORIGINS` 配置精确来源白名单且请求 `Origin` 命中时，才回显该来源。`OPTIONS /api/*` 仍返回 204。
 
 **架构**：`mygit web`（Python 标准库 `ThreadingHTTPServer`）托管 `frontend/dist` 并提供只读 JSON API；前端是 Vite + React + TypeScript 单页应用，提交图布局、diff 解析、路由均为纯函数并有单测。接口契约见 **[docs/api-contract.md](docs/api-contract.md)**（mock 数据在 [docs/api-mock.json](docs/api-mock.json)）。
 
@@ -180,10 +182,10 @@ mygit/
 │  │  ├─ index.py      # 简化暂存区（.git/index.mygit.json）
 │  │  ├─ diff.py       # 文本判定、unified diff、增删统计、截断
 │  │  ├─ repo.py       # 仓库发现、图/详情/树/对象数据层、add/status/commit/branch/checkout/diff
-│  │  ├─ web.py        # HTTP 服务、API 路由、静态资源/SPA 回退、CORS、错误格式
+│  │  ├─ web.py        # HTTP 服务、API 路由、静态资源/SPA 回退、可选 CORS 白名单、错误格式
 │  │  └─ cli.py        # argparse CLI 与输出格式
-│  └─ tests/           # 58 个 unittest：对象/CLI/Web/packfile/worktree/bare
-├─ frontend/           # Vite + React + TypeScript 可视化（114 个 Vitest 测试）
+│  └─ tests/           # 144 个 unittest：对象/CLI/Web/packfile/worktree/bare/安全与回归
+├─ frontend/           # Vite + React + TypeScript 可视化（129 个 Vitest 测试）
 │  ├─ src/lib/         # graph / diff / router / format 纯函数
 │  ├─ src/pages/       # CommitGraphPage / CommitDetailPage / TreePage
 │  └─ src/api/         # 契约类型 + fetch 封装
@@ -201,16 +203,16 @@ mygit/
 
 ## 测试与验收
 
-**后端 58 个测试**（`unittest`，零第三方依赖）：
+**后端 144 个测试**（`unittest`，零第三方依赖；Windows 本机 4 个条件跳过，见下）：
 
 ```powershell
 cd backend
 python -m unittest discover -s tests -v
 ```
 
-覆盖：对象哈希/编码与真实 `git` 对比、delta 还原、diff 统计与截断、CLI 全流程（add/status/commit/log/branch/checkout/diff/detached/空提交/错误态）、真实 Git 互操作（`log`/`cat-file`/`fsck`/`show`/`diff`/`ls-tree`，含 mygit 构造 merge commit）、Web API 每个端点与错误格式、静态资源/SPA/CORS/405、缺失 dist 的 503、空仓库、packed 真实仓库、annotated tag、linked worktree、bare 仓库、中文/空格路径。
+覆盖：对象哈希/编码与真实 `git` 对比、delta 还原、diff 统计与截断、mode-only 与末尾换行 diff、CLI 全流程（add/status/commit/log/branch/checkout/diff/detached/空提交/错误态）、真实 Git 互操作（`log`/`cat-file`/`fsck`/`show`/`diff`/`ls-tree`，含 mygit 构造 merge commit）、`cat-file` 对 annotated/轻量/嵌套 tag 的语义（与真实 `git` 对照）、`add .`/目录 pathspec 的删除暂存、checkout 未提交修改保护（staged/unstaged 失败快照）、linked worktree 中 `.git` 保留路径与 `git worktree add` 真实互操作、Web API 每个端点与错误格式、静态资源/SPA、CORS 默认关闭与精确白名单、OPTIONS/405、缺失 dist 的 503、空仓库、packed 真实仓库、annotated tag、linked worktree、bare 仓库、中文/空格路径、符号链接（POSIX 真实测试，Windows 无权限时条件跳过 + 平台报错路径测试）。
 
-**前端 114 个测试**（Vitest + Testing Library，全部 mock，不发真实网络请求）：
+**前端 129 个测试**（Vitest + Testing Library，全部 mock，不发真实网络请求）：
 
 ```powershell
 cd frontend
@@ -219,7 +221,7 @@ npm test
 npm run build
 ```
 
-覆盖：提交图布局（线性/分叉/merge/复用泳道/截断悬空边）、分支切换与编码、提交详情默认选中/切换 diff、binary/空 patch/truncated/renamed、文件树导航/面包屑/中文空格路径、对象浏览、404/500/网络错误、空仓库、路由前进后退与可访问性。
+覆盖：提交图直接父子边布局（线性/分叉汇聚/merge/复用泳道/截断悬空边，端点坐标与节点一致）、分支切换与编码、`?branch=<tag|hash>` 的文件树入口、提交详情默认选中/切换 diff、binary/空 patch/truncated/renamed、mode-only 与 `\ No newline at end of file` 展示、文件树导航/面包屑/中文空格路径、对象浏览、404/500/网络错误、空仓库、路由前进后退与可访问性、无 DOM 嵌套警告。
 
 **一键验收**：
 
@@ -227,7 +229,7 @@ npm run build
 powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 ```
 
-集成验收已实际执行：`mygit web --repo D:\mygit` 启动，浏览器（headless Chrome）真实访问提交图、提交详情、文件树并触发文件点击 / 分支切换 / 404 等交互，全部正常。
+> 说明：本机为无 symlink 权限的 Windows，4 个条件跳过——3 个真实 POSIX 符号链接测试与 1 个 POSIX `chmod` 可执行位测试；相应行为已由 mock、手工 index mode 与真实 `os.symlink` 失败路径测试覆盖，**未在本机声称验证真实 symlink**（POSIX 环境可直接跑 `RealSymlinkTests`）。v0.1.0 发布时已做浏览器（headless Chrome）集成验收；v0.1.1 回归由上述全量自动化测试、真实 `git` 对照与真实 HTTP API 测试覆盖。
 
 ## 设计取舍与限制
 
@@ -240,7 +242,12 @@ powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 | packfile 写入 | ❌ | 写 loose objects；读取支持 pack |
 | 重命名检测 | ❌ | 重命名报告为 `deleted` + `added`；前端两种都兼容 |
 | submodule（gitlink） | ❌ | 读取时忽略 |
+| `.gitignore` 规则 | ❌ | v0.1 不读取 `.gitignore`；`add` 会把除 `.git` 外的工作区文件纳入（无忽略规则） |
 | `git status` 读 mygit 暂存区 | ❌ | 简化 JSON index；其余对象/引用/commit 完全兼容 |
+| linked worktree | ⚠️ | 可读取与提交（`.git` 文件不会被暂存/写入 tree）；mygit 暂存区是每 worktree 独立的简化 JSON，不承诺与真实 `git status` 一致 |
+| 符号链接 | ⚠️ | POSIX 可读取/暂存（mode `120000`，存链接目标字节）；Windows 无 symlink 权限时 checkout 明确报错，不静默写成普通文件 |
+| checkout 未提交修改 | ⚠️ | v0.1 简化策略：staged/unstaged 任一非空即拒绝切换，不覆盖本地修改 |
+| Web API 跨域 | 🔒 | 默认不发送 CORS 头（仅同源/代理）；确需跨源时用 `--allow-origin` 配置精确白名单 |
 | 非 UTF-8 路径/内容 | ⚠️ | 路径替换字符显示；内容按二进制兜底 |
 
 更完整的兼容边界、packfile/delta 细节与后续路线见 [docs/internals.md](docs/internals.md)。

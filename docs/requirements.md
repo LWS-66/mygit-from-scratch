@@ -16,7 +16,7 @@
 
 - 不做 merge / rebase / cherry-pick / stash / tag 创建。
 - 不做 push / pull / fetch / remote / clone。
-- 不做 packfile **写入**、submodule、`.gitignore` 完整规则。
+- 不做 packfile **写入**、submodule；不读取 `.gitignore`（`add` 会把除 `.git` 外的工作区文件纳入，无忽略规则）。
 - 不追求 `.git/index` 二进制格式兼容（`git status` 不要求读懂 mygit 的暂存区）。
 - 不做写接口、登录鉴权、多人协作、云端部署。
 - 不依赖任何第三方 Python 运行时库；前端不依赖外部 CDN / 在线字体。
@@ -48,14 +48,14 @@ mygit/
 |---|---|
 | `mygit init [path]` | 初始化仓库（`.git/`），拒绝覆盖已有 `.git` |
 | `mygit hash-object [-w] <file>` | 计算 blob 哈希；`-w` 写入对象库 |
-| `mygit cat-file -t\|-p <hash>` | 查看对象类型 / 内容 |
-| `mygit add <path>...` | 把文件加入暂存区（简化 index 即可） |
+| `mygit cat-file -t\|-p\|-s <object>` | 查看对象类型 / 内容 / 大小；支持 hash 前缀与 `HEAD`/分支/标签（annotated tag 返回 tag 对象本身） |
+| `mygit add <path>...` | 把文件加入暂存区（简化 index 即可）；`add .` / 目录 pathspec 同时暂存已删除的已跟踪文件 |
 | `mygit status` | 显示工作区/暂存区/HEAD 的差异 |
 | `mygit commit -m <msg>` | 用暂存区生成 tree + commit，更新当前分支 |
 | `mygit log [--oneline] [--graph]` | 沿 parent 输出提交历史 |
-| `mygit branch [name]` / `mygit checkout <name\|hash>` | 分支与切换 |
-| `mygit diff [<rev>]` | 工作区/暂存区/提交之间的差异 |
-| `mygit web [--repo PATH] [--host H] [--port P] [--no-open]` | 启动可视化服务（只读） |
+| `mygit branch [name]` / `mygit checkout [-b] <name\|hash>` | 分支与切换；存在 staged/unstaged 修改时拒绝切换，不覆盖本地修改 |
+| `mygit diff [--staged] [<rev>]` | 工作区/暂存区/提交之间的差异（含 mode-only 与末尾换行变化） |
+| `mygit web [--repo PATH] [--host H] [--port P] [--no-open] [--allow-origin ORIGIN]...` | 启动可视化服务（只读）；默认不发送 CORS 头，`--allow-origin` 可配置精确来源白名单 |
 
 ### 3.2 兼容性要求
 
@@ -76,6 +76,7 @@ mygit/
 - 默认监听 `127.0.0.1:8765`，可用 `--host` / `--port` 覆盖；`--repo` 默认当前目录。
 - 静态资源：托管 `frontend/dist`；非 `/api/*` GET 找不到静态文件时回退 `index.html`（SPA 路由）。
 - API：只读 GET JSON，详见 `docs/api-contract.md`。
+- CORS：默认不发送任何 CORS 头（同源页面与 Vite 代理不需要）；仅当通过 `--allow-origin` 或 `MYGIT_CORS_ORIGINS` 配置了精确来源白名单且请求 `Origin` 命中时，才回显该来源。
 - 启动失败（路径不是 Git 仓库、端口占用、frontend/dist 不存在）要有清晰报错。
 - 未执行 `npm run build` 时，`/` 给出可读提示（例如“请先构建前端：cd frontend && npm run build”），API 仍可用。
 

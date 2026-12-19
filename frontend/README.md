@@ -70,7 +70,7 @@ frontend/
    │  ├─ client.ts             # apiGet + 各端点封装；ApiError；error.message 解析；统一编码
    │  └─ client.test.ts        # URL 编码、错误解析（JSON / 非 JSON / 网络 / abort）
    ├─ lib/                     # 纯函数（无 React/DOM/网络）
-   │  ├─ graph.ts              # layoutGraph：提交图泳道分配 + 边段（线性/分叉/merge/截断）
+   │  ├─ graph.ts              # layoutGraph：节点泳道分配 + 直接父子边（跨行竖线/斜线；截断标 dangling）
    │  ├─ diff.ts               # parsePatch：unified diff → 文件段/hunk/行分类；splitLines
    │  ├─ router.ts             # parseLocation / commitHref / treeHref（History 路由的纯逻辑）
    │  ├─ format.ts             # 日期/相对时间/size/short hash/状态标签
@@ -81,8 +81,8 @@ frontend/
    │  └─ context.tsx           # RouterProvider（popstate）、useRouter、<Link>（真实 href + 客户端导航）
    ├─ components/
    │  ├─ common.tsx            # Brand / LoadingState / ErrorState / EmptyState / 徽标 / DiffStat / Legend / Icon
-   │  ├─ GraphCanvas.tsx       # 提交图 SVG（节点 + 竖直/斜线边；悬空边不画）
-   │  ├─ DiffView.tsx          # diff 渲染：hunk 头、+/-/上下文、binary、空 patch、truncated、错误重试
+   │  ├─ GraphCanvas.tsx       # 提交图 SVG（节点 + 直连父子边：跨行竖线/斜线；悬空边不画；data-* 供几何断言）
+   │  ├─ DiffView.tsx          # diff 渲染：hunk 头、+/-/上下文、mode 头、noeol 提示、binary、空 patch、truncated、错误重试
    │  ├─ ObjectView.tsx        # 对象面板：类型/hash/大小、行号文本、binary、truncated、错误
    │  └─ *.test.tsx
    ├─ pages/
@@ -117,15 +117,14 @@ History API 路由（刷新直达可用，由后端 SPA 回退到 `index.html` �
 
 ### 提交图布局（`src/lib/graph.ts`，纯函数）
 
-输入是契约约定的拓扑序 `commits`；输出 `{ rows, nodes, edges, lanes }`：
+输入是契约约定的拓扑序 `commits`；输出 `{ rows, nodes, edges, lanes }`。采用**直接父子边**模型（两遍）：
 
 - `lanes[i]` 表示第 i 条泳道正在等待的 commit hash（`null` 为空闲）。
-- 每个 commit 落在「第一条等待它的泳道」，否则第一空闲泳道，否则新开泳道；同一 commit 的其它等待泳道被释放（其线段在该行带汇入节点泳道）。
-- 第一父提交延续当前泳道；merge 的多余父提交复用已在等待它的泳道，否则取第一空闲泳道，否则新开；被放到别的泳道的 merge 父提交产生一条从节点泳道到目标泳道的斜线（`parentIndex` 1+）。
-- 每条泳道在每个相邻行带（row → row+1）最多一段：`fromLane === toLane` 为竖线，否则为斜线。
-- **父提交不在返回列表中**（截断响应）时边标记 `dangling: true`，`edgeSegments`/`GraphCanvas` 不画；不会抛异常、也不会画断边。
-- 截图/渲染对齐：`GraphCanvas` 的 row 高 44px、泳道宽 16px，与列表行高一致；行 r 的中心在 `rowHeight*r + rowHeight/2`。
-- 单测覆盖：线性、两条分支共享父提交的分叉、merge（两父）、merge 复用已有泳道、截断（悬空边）、不变量（边只跨 1 行 / 泳道越界 / 无重叠段）、`reachableHashes`。
+- 第一遍分配节点泳道：每个 commit 落在「第一条等待它的泳道」，否则第一空闲泳道，否则新开泳道；同一 commit 的其它等待泳道被释放（其子边在节点处汇入）。第一父提交延续当前泳道；merge 的多余父提交复用已在等待它的泳道，否则取第一空闲泳道，否则新开。
+- 第二遍按**每个父子关系**生成一条边（保留 `parentIndex`）：父提交在列表且行号在子提交下方时，`from`/`to` 即子/父节点，`fromLane`/`toLane` 与 `fromRow`/`toRow` 精确等于两个节点坐标；边可以跨多行，同泳道画竖线，跨泳道画斜线（cubic）直接汇入父节点。不存在“过路竖段”。
+- **父提交不在返回列表中**（截断响应）或不在下方（畸形输入/自父提交）时，该父关系仍生成一条边但标记 `dangling: true`，`edgeSegments`/`GraphCanvas` 不画；不会抛异常、也不会画断边。`layout.lanes` 会计入为截断 merge 父预留的泳道，`laneCount` 只统计节点泳道。
+- 截图/渲染对齐：`GraphCanvas` 的 row 高 44px、泳道宽 16px，与列表行高一致；行 r 的中心在 `rowHeight*r + rowHeight/2`。`data-from`/`data-to`/`data-from-lane`/`data-to-lane`/`data-from-row`/`data-to-row` 可用于几何断言。
+- 单测覆盖（21 条）：统一不变量（一节点=一提交；每条边=一个 parent 关系且 `parentIndex` 保留、无重复；drawable 边端点坐标=节点坐标且 `toRow>fromRow`；dangling 不进 drawable；`laneCount`/`layout.lanes` 账目）；线性、空输入/单提交、分叉汇聚（a→c, b→c, c→d）、merge（e→c,d；c→f；d→f）、泳道复用、多 tip 共享父、截断（含最后一行、截断 merge、未知/上方/自父提交）、复杂混合图、`reachableHashes`。
 
 ### 请求与错误（`src/api/client.ts`）
 
@@ -169,13 +168,14 @@ History API 路由（刷新直达可用，由后端 SPA 回退到 `index.html` �
 - 运行：`npm test`（= `vitest run`，jsdom 环境，`src/**/*.test.{ts,tsx}`）。
 - **不访问真实网络**：`src/test/setup.ts` 默认把 `fetch` 替换为抛错桩；每个测试用 `routeFetch()` / `installFetchMock()` 注入 mock。fixtures 位于 `src/test/fixtures.ts`，结构与 `docs/api-contract.md` 一致，不依赖 `docs/api-mock.json` 的具体文件名。
 - `routeFetch` 匹配顺序：完整 URL（含 query）→ `path?query`（URL 的 query 必须包含 key 的所有参数，允许额外参数，如 `?branch=...&limit=50`）→ 精确 pathname → `~正则`；值可以是单个响应、响应数组（顺序消费，最后一个重复）或 `(url) => response`。
-- 覆盖范围（共 114 条）：
-  - 纯函数：`graph.test.ts`（19 条）、`diff.test.ts`（7 条）、`router.test.ts`（10 条）
+- 覆盖范围（共 129 条；本机 `npm test` 全过，0 `validateDOMNesting` / 0 React 警告）：
+  - 纯函数：`graph.test.ts`（21 条，按直接父子边语义整体重写）、`diff.test.ts`（7 条）、`router.test.ts`（10 条）
   - API 客户端：`client.test.ts`（9 条）
-  - 页面：`CommitGraphPage.test.tsx`（12 条）、`CommitDetailPage.test.tsx`（14 条）、`TreePage.test.tsx`（15 条）
-  - 组件：`DiffView.test.tsx`（8 条）、`common.test.tsx`（9 条）
+  - 页面：`CommitGraphPage.test.tsx`（18 条）、`CommitDetailPage.test.tsx`（16 条）、`TreePage.test.tsx`（15 条）
+  - 组件：`DiffView.test.tsx`（13 条）、`common.test.tsx`（9 条）
   - 外壳/路由：`App.test.tsx`（11 条）
-  - 覆盖：线性/分叉/merge 布局、截断不画断边、分支切换（含 `feature/graph` 编码）、limit 切换、默认选中 + 切换 diff、binary/empty/truncated diff、文件树目录导航/面包屑/中文空格路径/对象展示（binary/truncated/commit）、404/400/500/网络错误、空仓库引导、错误 `message` 展示、后退/前进、可访问性。
+  - 覆盖：直接父子边几何（跨多行竖线/斜线汇入目标节点，端点坐标=节点圆心；分叉汇聚/merge/复用/截断）、截断不画断边、`<li>` 单层与无 DOM 嵌套警告、`?branch=<tag|hash>` 时“浏览文件树”指向目标 commit、分支切换（含 `feature/graph` 编码）、limit 切换、默认选中 + 切换 diff、binary/empty/truncated diff、mode-only（old/new mode、0/0）与 `\ No newline at end of file` 展示、文件树目录导航/面包屑/中文空格路径/对象展示（binary/truncated/commit）、404/400/500/网络错误、空仓库引导、错误 `message` 展示、后退/前进、可访问性。
+- fixtures 的 `graphCommits` 严格按契约拓扑序 `c6,c4,c5,c3,c2,c1,c0`（与后端 `_topo_order` 一致；`docs/api-mock.json` 已同步修正为同一顺序）。
 
 ## 对 API 契约的假设与说明
 
@@ -185,7 +185,7 @@ History API 路由（刷新直达可用，由后端 SPA 回退到 `index.html` �
 2. **`limit` 默认**：前端总是显式传 `limit`（50/100/200），不依赖服务端默认值。
 3. **`refs` 徽标的跳转**：提交图/详情里的分支/标签徽标是**非链接**的展示徽标（避免与顶栏分支下拉/列表行链接冲突）；分支可通过顶栏与筛选下拉切换，标签 hash 可从概览侧栏点击进入 `/commit/<hash>`。
 4. **`?hash=` 查询**：提交图支持可选的 `?hash=<full hash>` 用于预高亮某个节点（契约未要求，纯前端增强，不影响 API）。
-5. **文件树链接的 rev**：目录/文件链接使用 `TreeResponse.rev`（服务端解析后的完整 commit hash），`/tree/HEAD` 首次加载后 URL 会稳定到 `/tree/<hash>`；`/tree/<branch>` 同理。用户仍可手输 `HEAD`/分支/tag/hash 作为 rev（刷新直达）。
+5. **文件树链接的 rev**：目录/文件链接使用 `TreeResponse.rev`（服务端解析后的完整 commit hash），`/tree/HEAD` 首次加载后 URL 会稳定到 `/tree/<hash>`；`/tree/<branch>` 同理。用户仍可手输 `HEAD`/分支/tag/hash 作为 rev（刷新直达）。提交图页“浏览文件树”使用 `commits.branch ?? commits.head ?? repo HEAD 分支`：查看分支时指向 `/tree/<branch>`，查看 tag/hash 时（响应 `branch: null`、`head` 为目标 commit）指向 `/tree/<目标 hash>`，而不是回退到仓库 HEAD 的 `main`。
 6. **对象类型为 `tree`/`commit`/`tag` 时**：`ObjectView` 仍用带行号的文本展示 `text`（ls-tree 风格或原始对象文本），`binary`/`truncated` 语义同契约；文件树的条目点击只请求 blob 对象的 hash。
 7. **`files` 为空**：详情页显示「该提交没有文件变更」空态；选择文件面板显示「选择一个文件查看 diff」。
 8. **错误展示**：优先展示 `error.message` 原文（英文或中文）；`not_found` 不显示错误码（改显示中文标题 + 后端 message），其它错误在下方以 `错误码：<code> · HTTP <status>` 补充。

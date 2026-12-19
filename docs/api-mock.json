@@ -3,7 +3,7 @@
   "health": {
     "status": "ok",
     "name": "mygit",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "api_version": 1
   },
   "repo": {
@@ -73,16 +73,6 @@
         "is_head": false
       },
       {
-        "hash": "4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f",
-        "short": "4c5d6e7",
-        "parents": ["3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e"],
-        "author": { "name": "kirito", "email": "kirito@example.com" },
-        "date": "2026-12-17T16:40:00+08:00",
-        "subject": "feat: 实现 branch 与 checkout",
-        "refs": [],
-        "is_head": false
-      },
-      {
         "hash": "6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091",
         "short": "6e7f809",
         "parents": ["3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e"],
@@ -90,6 +80,16 @@
         "date": "2026-12-17T11:05:00+08:00",
         "subject": "feat: 添加提交图布局算法",
         "refs": [{ "type": "branch", "name": "feature/graph" }],
+        "is_head": false
+      },
+      {
+        "hash": "4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f",
+        "short": "4c5d6e7",
+        "parents": ["3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-17T16:40:00+08:00",
+        "subject": "feat: 实现 branch 与 checkout",
+        "refs": [],
         "is_head": false
       },
       {
