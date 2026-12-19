@@ -64,6 +64,17 @@ def _join_path(prefix: str, name: str) -> str:
     return f"{prefix}/{name}" if prefix else name
 
 
+def _is_reserved_path(rel: str) -> bool:
+    """Return True when any component of a repo-relative path is ``.git``.
+
+    A linked worktree has a ``.git`` *file* at its root, and nested ``.git``
+    entries are just as unsafe. Git metadata must never be walked, staged,
+    written into a tree, checked out or resolved as a user path.
+    """
+    parts = [part for part in rel.replace("\\", "/").split("/") if part not in ("", ".")]
+    return ".git" in parts
+
+
 @dataclass
 class RepoLocation:
     root: Path
@@ -620,6 +631,8 @@ class Repository:
     def _write_tree_from_index(self, index: Index) -> str:
         root: dict = {}
         for entry in index.sorted_entries():
+            if _is_reserved_path(entry.path):
+                raise MyGitError(f"refusing to write reserved path '{entry.path}' to a tree")
             parts = entry.path.split("/")
             node = root
             for part in parts[:-1]:
@@ -669,37 +682,80 @@ class Repository:
         mode, data = Repository._read_worktree_file(path)
         return mode, object_hash("blob", data)
 
-    def _walk_worktree(self) -> dict[str, Path]:
-        worktree = self._require_worktree()
+    @staticmethod
+    def _walk_tree(root: Path, worktree: Path) -> dict[str, Path]:
+        """Return ``rel -> absolute`` for every non-reserved file under ``root``.
+
+        Any ``.git`` component (file or directory, at any depth) is skipped.
+        Symbolic links are returned as entries themselves; a link to a
+        directory is never followed into its target.
+        """
         result: dict[str, Path] = {}
-        for dirpath, dirnames, filenames in os.walk(worktree):
-            dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        for dirpath, dirnames, filenames in os.walk(root):
             base = Path(dirpath)
+            kept_dirs: list[str] = []
+            for name in sorted(dirnames):
+                if name == ".git":
+                    continue
+                full = base / name
+                if full.is_symlink():
+                    try:
+                        rel = full.relative_to(worktree).as_posix()
+                    except ValueError:
+                        continue
+                    if not _is_reserved_path(rel):
+                        result[rel] = full
+                    continue
+                kept_dirs.append(name)
+            dirnames[:] = kept_dirs
             for filename in sorted(filenames):
                 full = base / filename
                 try:
                     rel = full.relative_to(worktree).as_posix()
                 except ValueError:
                     continue
+                if _is_reserved_path(rel):
+                    continue
                 result[rel] = full
         return result
 
+    def _walk_worktree(self) -> dict[str, Path]:
+        worktree = self._require_worktree()
+        return self._walk_tree(worktree, worktree)
+
     def _resolve_worktree_path(self, raw: str) -> str:
+        """Map a CLI pathspec to a repo-relative path without following a final link.
+
+        Only the parent directory is resolved (and checked to stay inside the
+        worktree); the last path component is kept as-is, so ``add link`` stages
+        the link itself whether it points inside, outside or nowhere. Any path
+        touching a ``.git`` component is rejected.
+        """
         worktree = self._require_worktree()
         candidate = Path(raw)
         if not candidate.is_absolute():
             candidate = Path.cwd() / candidate
-        try:
-            resolved = candidate.resolve(strict=False)
-            rel = resolved.relative_to(worktree)
-        except ValueError as exc:
-            raise MyGitError(f"path '{raw}' is outside the repository") from exc
-        rel_posix = rel.as_posix()
-        if rel_posix == ".":
+        normalized = Path(os.path.abspath(str(candidate)))
+        if normalized == worktree:
             return ""
-        return rel_posix
+        name = normalized.name
+        if not name:
+            raise MyGitError(f"path '{raw}' is outside the repository")
+        parent = normalized.parent
+        try:
+            parent_real = parent.resolve(strict=False)
+        except OSError as exc:
+            raise MyGitError(f"cannot resolve path '{raw}': {exc}") from exc
+        if parent_real != worktree and worktree not in parent_real.parents:
+            raise MyGitError(f"path '{raw}' is outside the repository")
+        rel = (parent_real.relative_to(worktree) / name).as_posix()
+        if _is_reserved_path(rel):
+            raise MyGitError(f"path '{raw}' is reserved: '.git' cannot be added or tracked")
+        return rel
 
     def _add_file(self, rel: str, absolute: Path, index: Index) -> None:
+        if _is_reserved_path(rel):
+            raise MyGitError(f"refusing to add reserved path '{rel}'")
         mode, data = self._read_worktree_file(absolute)
         sha = self.store.write_object("blob", data)
         index.set_entry(rel, mode, sha)
@@ -710,23 +766,38 @@ class Repository:
         targets = paths or ["."]
         for raw in targets:
             rel = self._resolve_worktree_path(raw)
-            if rel == ".git" or rel.startswith(".git/"):
-                raise MyGitError("cannot add the .git directory")
             absolute = worktree / rel if rel else worktree
-            if absolute.is_dir():
-                for dirpath, dirnames, filenames in os.walk(absolute):
-                    dirnames[:] = sorted(d for d in dirnames if d != ".git")
-                    base = Path(dirpath)
-                    for filename in sorted(filenames):
-                        full = base / filename
-                        child_rel = full.relative_to(worktree).as_posix()
-                        self._add_file(child_rel, full, index)
-            elif absolute.exists() or absolute.is_symlink():
+            if absolute.is_symlink():
+                # Stage the link itself; never follow it into a file or directory.
                 self._add_file(rel, absolute, index)
-            elif rel in index.entries:
-                index.remove_entry(rel)
+            elif absolute.is_dir():
+                present = self._walk_tree(absolute, worktree)
+                for child_rel in sorted(present):
+                    self._add_file(child_rel, present[child_rel], index)
+                # Directory pathspecs (`.` and `sub`) also stage deletions of
+                # tracked entries whose files no longer exist in that scope.
+                if rel:
+                    scoped = [
+                        path
+                        for path in index.entries
+                        if path == rel or path.startswith(f"{rel}/")
+                    ]
+                else:
+                    scoped = list(index.entries)
+                for path in scoped:
+                    if path not in present:
+                        index.remove_entry(path)
+            elif absolute.exists():
+                self._add_file(rel, absolute, index)
             else:
-                raise MyGitError(f"pathspec '{raw}' did not match any files")
+                had_entry = rel in index.entries
+                nested = [path for path in index.entries if path.startswith(f"{rel}/")]
+                if not had_entry and not nested:
+                    raise MyGitError(f"pathspec '{raw}' did not match any files")
+                for path in nested:
+                    index.remove_entry(path)
+                if had_entry:
+                    index.remove_entry(rel)
         index.save()
 
     def status(self) -> dict:
@@ -754,7 +825,7 @@ class Repository:
             if not absolute.exists() and not absolute.is_symlink():
                 unstaged.append({"path": entry.path, "status": "deleted"})
                 continue
-            if absolute.is_dir():
+            if absolute.is_dir() and not absolute.is_symlink():
                 unstaged.append({"path": entry.path, "status": "deleted"})
                 continue
             try:
@@ -851,21 +922,79 @@ class Repository:
         self.refs.write_branch(name, state.commit)
         return {"name": name, "hash": state.commit, "short": short_hash(state.commit)}
 
-    def _write_worktree_file(self, rel: str, mode: str, sha: str) -> None:
-        worktree = self._require_worktree()
-        absolute = worktree / rel
-        absolute.parent.mkdir(parents=True, exist_ok=True)
-        data = self.read_blob(sha)
-        if absolute.exists() or absolute.is_symlink():
-            if absolute.is_dir():
-                raise MyGitError(f"cannot overwrite directory '{rel}' with a file")
-            absolute.unlink()
-        if mode == "120000":
+    @staticmethod
+    def _symlink_error(rel: str | None = None) -> MyGitError:
+        subject = f"symbolic link '{rel}'" if rel else "symbolic links"
+        return MyGitError(
+            f"cannot create {subject}: this platform or user cannot create symlinks; "
+            "refusing to write the link target as a regular file"
+        )
+
+    def _probe_symlink_support(self) -> None:
+        """Fail before touching the worktree when 120000 entries cannot be written."""
+        probe = self.git_dir / f".mygit-symlink-probe-{os.getpid()}"
+        counter = 0
+        while probe.exists() or probe.is_symlink():
+            counter += 1
+            probe = self.git_dir / f".mygit-symlink-probe-{os.getpid()}-{counter}"
+        try:
+            os.symlink("probe", probe)
+        except OSError as exc:
+            raise self._symlink_error() from exc
+        try:
+            probe.unlink()
+        except OSError as exc:
+            raise MyGitError(f"cannot clean up symlink probe '{probe}': {exc}") from exc
+
+    def _write_symlink_file(self, rel: str, absolute: Path, data: bytes) -> None:
+        target = data.decode("utf-8", errors="surrogateescape")
+        try:
+            absolute.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise MyGitError(f"cannot create parent directory for symlink '{rel}': {exc}") from exc
+        existed = absolute.exists() or absolute.is_symlink()
+        if existed and absolute.is_dir() and not absolute.is_symlink():
+            raise MyGitError(f"cannot overwrite directory '{rel}' with a symbolic link")
+        if not existed:
             try:
-                os.symlink(data.decode("utf-8", errors="surrogateescape"), absolute)
-                return
+                os.symlink(target, absolute)
+            except OSError as exc:
+                raise self._symlink_error(rel) from exc
+            return
+        # Create the replacement link next to the old path first: if link
+        # creation is not permitted, the existing file/symlink is left intact.
+        temp = absolute.parent / f".{absolute.name}.mygit-link-{os.getpid()}"
+        counter = 0
+        while temp.exists() or temp.is_symlink():
+            counter += 1
+            temp = absolute.parent / f".{absolute.name}.mygit-link-{os.getpid()}-{counter}"
+        try:
+            os.symlink(target, temp)
+        except OSError as exc:
+            raise self._symlink_error(rel) from exc
+        try:
+            os.replace(temp, absolute)
+        except OSError as exc:
+            try:
+                temp.unlink()
             except OSError:
                 pass
+            raise MyGitError(f"cannot replace '{rel}' with a symbolic link: {exc}") from exc
+
+    def _write_worktree_file(self, rel: str, mode: str, sha: str) -> None:
+        if _is_reserved_path(rel):
+            raise MyGitError(f"refusing to write reserved path '{rel}'")
+        worktree = self._require_worktree()
+        absolute = worktree / rel
+        data = self.read_blob(sha)
+        if mode == "120000":
+            self._write_symlink_file(rel, absolute, data)
+            return
+        absolute.parent.mkdir(parents=True, exist_ok=True)
+        if absolute.exists() or absolute.is_symlink():
+            if absolute.is_dir() and not absolute.is_symlink():
+                raise MyGitError(f"cannot overwrite directory '{rel}' with a file")
+            absolute.unlink()
         absolute.write_bytes(data)
         if mode == "100755" and os.name != "nt":
             try:
@@ -892,7 +1021,6 @@ class Repository:
                 raise MyGitError(f"branch '{target}' already exists")
             if not state.commit:
                 raise MyGitError("cannot create a branch before the first commit")
-            self.refs.write_branch(target, state.commit)
             branch_name: str | None = target
             commit_hash = state.commit
             already = False
@@ -917,8 +1045,34 @@ class Repository:
 
         data = self.read_commit(commit_hash)
         target_flat = self.flat_tree(data.tree)
+        for path in target_flat:
+            if _is_reserved_path(path):
+                raise MyGitError(
+                    f"refusing to check out reserved path '{path}' from commit "
+                    f"{short_hash(commit_hash)}"
+                )
+
         index = self.load_index()
         current_index = {e.path: (e.mode, e.hash) for e in index.entries.values()}
+        # An index left polluted by an older mygit (or edited by hand) may
+        # contain `.git`. A "clean" status would otherwise let the removal loop
+        # below delete the worktree's `.git` file, breaking a linked worktree.
+        for path in current_index:
+            if _is_reserved_path(path):
+                raise MyGitError(
+                    f"refusing to switch branches: index contains reserved path '{path}'; "
+                    "remove it from the index first"
+                )
+
+        # v0.1 never carries local work across branches: refuse to switch while
+        # anything is staged or modified. Every check (dirty state, untracked
+        # conflicts, symlink support, target tree read) happens before any
+        # ref, HEAD, index or working-tree write.
+        current = self.status()
+        if current["staged"] or current["unstaged"]:
+            raise MyGitError(
+                "cannot switch branches: you have local changes; commit or discard them first"
+            )
 
         for path in target_flat:
             if path not in current_index:
@@ -928,10 +1082,16 @@ class Repository:
                         f"untracked working tree file '{path}' would be overwritten by checkout"
                     )
 
+        if any(mode == "120000" for mode, _sha in target_flat.values()):
+            self._probe_symlink_support()
+
+        # ---- all validation is done; mutations start here -----------------
         # Remove files tracked on the current side that do not exist on the
         # target side first, so a file can be replaced by a directory (or vice
         # versa) without tripping over the old working-tree layout.
         for path in sorted(set(current_index) - set(target_flat)):
+            if _is_reserved_path(path):
+                raise MyGitError(f"refusing to remove reserved path '{path}'")
             absolute = worktree / path
             if absolute.exists() or absolute.is_symlink():
                 try:
@@ -948,6 +1108,10 @@ class Repository:
             index.set_entry(path, mode, sha)
         index.save()
 
+        # `checkout -b` creates the branch only after the worktree and index
+        # were updated, so a failed checkout never leaves a new branch behind.
+        if create and branch_name is not None:
+            self.refs.write_branch(branch_name, commit_hash)
         if branch_name is not None:
             self.refs.write_head_symbolic(branch_name)
         else:
@@ -971,7 +1135,7 @@ class Repository:
         absolute = worktree / rel
         if not absolute.exists() and not absolute.is_symlink():
             return None
-        if absolute.is_dir():
+        if absolute.is_dir() and not absolute.is_symlink():
             return None
         try:
             return self._read_worktree_file(absolute)
