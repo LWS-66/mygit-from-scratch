@@ -1,0 +1,246 @@
+# Git 内部原理 · mygit 实现笔记
+
+> 这份文档解释 `mygit` 在做什么、为什么这样做，以及它与真实 Git 的兼容边界。
+> 读完后你应该能回答：一个 commit 是怎么被"算"出来的？分支到底是什么？为什么改一行代码只影响那一行？
+
+## 1. 一切皆对象：内容寻址
+
+Git 不保存"文件的差异"，它保存**完整快照**，并把快照拆成四种对象：
+
+| 类型 | 内容 | 说明 |
+|---|---|---|
+| `blob` | 文件内容字节 | 不包含文件名、权限、路径 |
+| `tree` | 目录清单 | 每项：`mode name\0<20 字节 hash>` |
+| `commit` | 一次提交 | 根 tree、父提交、作者/提交者、时间、说明 |
+| `tag` | 带注释的标签 | 指向某个对象（通常是一个 commit） |
+
+对象的地址就是内容的 SHA-1：
+
+```text
+hash = sha1( "<type> <byte-size>\0" + content )
+```
+
+例如 `hello world\n` 的 blob 哈希是 `3b18e512dba79e4c8300dd08aeb37f8e728b8dad`——与 `git hash-object` 完全一致。
+`mygit` 把对象用 zlib 压缩后写到 `.git/objects/ab/cdef...`（前 2 位做目录，后 38 位做文件名）。
+
+由此得到三个重要性质：
+
+1. **内容相同 → 哈希相同**，天然去重；同一个文件在两个提交里只存一份。
+2. **任何改动都会改变哈希**，且哈希"包含"了它引用的所有内容，无法悄悄篡改历史。
+3. **对象不可变**：写入后不修改，只新增。
+
+## 2. 一次 commit 发生了什么
+
+`mygit` 的暂存区是 `.git/index.mygit.json`（简化设计，见 §5）。执行：
+
+```text
+$ mygit add src/a.py
+  读取文件 → 计算 blob 哈希 → 写对象 → 在 index 里记下 (path, mode, hash)
+
+$ mygit commit -m "feat: update a.py"
+  1. 把 index 的扁平路径列表组装成嵌套目录，自底向上写 tree 对象；
+  2. 生成 commit 对象：
+       tree <tree-hash>
+       parent <parent-hash>          ← 根提交没有
+       author kirito <mail> 1797661800 +0800
+       committer kirito <mail> 1797661800 +0800
+       <空行>
+       feat: update a.py
+  3. 移动当前分支引用：.git/refs/heads/main = <commit-hash>
+  4. HEAD 仍然指向 refs/heads/main
+```
+
+```
+工作区文件
+   │ add：读内容、算哈希、写 blob
+   ▼
+index（暂存清单：path → mode + blob hash）
+   │ commit：组装目录、写 tree、写 commit
+   ▼
+tree ──► blob / 子 tree
+   ▲
+commit ──► parent commit（链/图）
+   ▲
+refs/heads/main（分支就是一张写着 commit hash 的便签）
+   ▲
+HEAD（ref: refs/heads/main 或直接一个 commit hash）
+```
+
+### tree 的细节
+
+tree 对象的每一项是：
+
+```text
+<mode> <name>\0<20 字节原始 hash>
+```
+
+- `mode`：`100644` 普通文件、`100755` 可执行文件、`120000` 符号链接、`40000` 目录；
+- 排序：**按字节序**，目录项按 `name + "/"` 参与比较（所以 `App.tsx` 排在 `components/` 前面）；
+- 子目录名指向一个 tree 对象的 hash，递归形成目录树。
+
+`mygit` 从 index 构造 tree 时，会先检查"文件/目录路径冲突"（例如同时存在 `a` 和 `a/b`），然后递归写入对象。
+
+### 为什么 `git fsck` 能通过
+
+只要对象格式、引用格式、mode、排序都符合 Git 的约定，真实 Git 就会把 `mygit` 写的对象当作自己的对象。
+补上 `.git/config`、`.git/HEAD`、`.git/refs/heads/main` 后，`git log`、`git cat-file`、`git show --stat`、`git diff`、`git ls-tree` 都能正常工作。
+`git fsck` 还会检查对象引用完整性、tree 排序与 mode，通过它说明我们的格式是干净的。
+
+> 注意：`mygit` 按**原始字节**存取文件，不做 `core.autocrlf` 换行过滤。若用真实 Git 的 `git hash-object` 交叉验证 CRLF 文件，请加 `--no-filters`；LF 文件则完全一致。
+
+## 3. 分支、HEAD 与提交图
+
+- **分支** = `.git/refs/heads/<name>` 文件里的一行 commit hash。创建分支就是复制这个 hash；删除分支就是删文件。
+- **HEAD** 在 `.git/HEAD`：
+  - `ref: refs/heads/main` → 当前在 `main` 分支；
+  - 40 位 hash → detached HEAD（直接指向某个提交）。
+- **tag**：`refs/tags/<name>` 可以直接指向 commit（轻量标签），也可以指向一个 `tag` 对象（annotated tag，带说明/签名）。展示与解析时需要 peel 到 commit。
+- **packed-refs**：Git 会把引用打包进 `.git/packed-refs`，松散引用优先于打包引用。
+- **merge commit** 有多个 `parent`；`parents[0]` 是第一父提交（通常是被合并到的分支）。
+- **提交图**是一个 DAG。`mygit web` 的 `/api/commits` 按拓扑序返回（子提交一定出现在父提交之前），前端据此计算 lane、画分叉和合并边。
+
+```text
+        c8  Merge branch 'feature'   (parents: c5, c6)
+       /  \
+     c5    c6   (feature)
+      |    /
+     c4  /
+      | /
+     c3
+      |
+     c2
+      |
+     c1
+```
+
+`mygit` 创建提交时会更新 `refs/heads/<branch>`；如果 HEAD 是 detached，则直接写 `.git/HEAD`。`mygit` v0.1 不创建 merge，但能正确读取和展示真实 Git 产生的合并提交。
+
+## 4. 读取真实 Git 仓库
+
+`mygit web --repo <path>` 不只会读自己创建的仓库；它按 Git 的磁盘格式解析真实仓库：
+
+- **loose objects**：`.git/objects/xx/yyyy`，zlib 解压；
+- **packfile**：`objects/pack/*.idx` + `*.pack`
+  - 解析 `.idx`（v2，兼容 v1）得到 hash → offset；
+  - 读取 pack 头部（类型 + 变长大小）；支持 `OFS_DELTA`（相对偏移）与 `REF_DELTA`（引用 base hash）；
+  - 递归还原 delta（copy / insert 指令），并缓存已读对象；
+- **packed-refs**、松散引用、annotated tag peel；
+- **`.git` 文件**（`gitdir: ...`，用于 linked worktree / submodule）和 **`commondir`**（worktree 共享主仓库的 objects/refs，HEAD 独立）；
+- **bare 仓库**（`--repo` 指向裸仓库时 `is_bare: true`）。
+
+测试里用 `git gc --aggressive` 强制打包，再验证 `mygit` 能读出所有提交、blob、tree（见 `backend/tests/test_pack.py`）。
+
+## 5. 暂存区：为什么不用真实 `.git/index`
+
+真实 Git 的 `.git/index` 是二进制 DIRC 格式（每个条目含 ctime/mtime/dev/ino/mode/uid/gid/size、20 字节 hash、flags、路径、padding，末尾有校验和）。
+它实现起来并不难，但容易在时间戳/大小字段上踩坑，且 v0.1 的交互价值主要不在"让真实 `git status` 认识我们的暂存区"。
+
+因此 v0.1 选择：
+
+- 暂存区保存在 `.git/index.mygit.json`（`{path, mode, hash}` 列表）；
+- `add`/`status`/`commit`/`diff` 都由 `mygit` 自己读写它；
+- **不承诺** `git status` 能读懂 `mygit` 的暂存区；但 commit、tree、refs 完全兼容，真实 Git 的只读命令（`log`、`cat-file`、`show`、`diff`、`fsck`）都可以用；
+- 未来若要对齐 DIRC，只需替换 `backend/mygit/index.py`，上层命令不变。
+
+这是一次有意的取舍：**先把"对象模型"这条主线的兼容性做扎实**，而不是一开始就陷入二进制索引格式的细节。
+
+## 6. `status` 与 `diff` 的比较模型
+
+`mygit status` 做三方比较：
+
+| 比较 | 含义 |
+|---|---|
+| HEAD tree ↔ index | 已暂存的变更（staged：added / modified / deleted） |
+| index ↔ 工作区 | 未暂存的变更（modified / deleted）+ untracked 文件 |
+
+`mygit diff` 有三个视图：
+
+- `mygit diff`：index ↔ 工作区；
+- `mygit diff --staged`：HEAD ↔ index；
+- `mygit diff <rev>`：指定提交 ↔ 工作区。
+
+实现上不直接对文件做 `diff`，而是先**把 tree 拍平成 `path → (mode, blob hash)` 的 map**，对比两边的 map 找出新增/删除/修改的路径，再读取对应 blob 生成 unified diff。
+这样天然支持任意子目录、嵌套树和重命名前的"删除+新增"表达。
+
+差异生成细节（`backend/mygit/diff.py`）：
+
+- 文本判定：合法 UTF-8 且不含 NUL 字节；否则按二进制处理（`binary: true`，`patch: ""`，增删行数为 0）；
+- 用 `difflib.unified_diff` 生成标准 `diff --git` / `---` / `+++` / `@@` 文本；
+- 增删行数从 hunk 中统计（不把 `---` / `+++` 文件头误算成删除/新增）；
+- `patch` 超过 200,000 字节时截断（`truncated: true`），统计值仍为完整值；
+- 根提交与空树比较（全部 added）；merge 提交与**第一父提交**比较；
+- 不做重命名检测（可选项）：重命名会表现为 `deleted` + `added`。前端两种都兼容。
+
+## 7. Web 可视化架构
+
+```
+浏览器（React + Vite 构建产物 frontend/dist）
+   │  fetch('/api/...')
+   ▼
+mygit web（Python 标准库 ThreadingHTTPServer，只读）
+   ├─ /api/health /api/repo /api/commits /api/commits/{rev}
+   ├─ /api/commits/{rev}/diff?path=... /api/tree/{rev}?path=... /api/objects/{hash}
+   └─ 静态文件 + SPA 回退（/commit/...、/tree/... 刷新直达）
+```
+
+- **只读**：没有写接口；Web 只是"看"仓库，不会修改 `.git`。
+- **同一份数据层**：Web API 与 CLI 共用 `backend/mygit/repo.py` 的解析逻辑，只有一套对象/引用读取代码。
+- **API 契约**：见 [`docs/api-contract.md`](./api-contract.md)，前端/后端并行实现时以它为准；示例见 [`docs/api-mock.json`](./api-mock.json)。
+- **静态资源**：`mygit web` 默认托管 `frontend/dist`；未构建时页面返回 503 提示（API 仍可用）。
+- **前端路由**：`/` 提交图、`/commit/:hash` 提交详情、`/tree/:rev?path=...` 文件树；后端对无扩展名的非 API 路径回退 `index.html`。
+- **提交图布局**：前端 `src/lib/graph.ts` 是纯函数——根据拓扑序和 `parents` 分配 lane，画直线/分叉/合并边；父提交不在当前 `limit` 列表内时忽略该边，不崩溃。
+
+### 安全与边界
+
+- 只监听 `127.0.0.1`（可通过 `--host` 改）；无鉴权，适合本地使用；
+- 静态文件只允许读取 `frontend/dist` 内路径，拒绝 `..`、`%2e%2e`、反斜杠、NUL；
+- API 的 `path` 参数拒绝绝对路径与 `..`；
+- 只接受 GET/OPTIONS；其他方法返回 405 JSON（CORS 允许本地开发端口）。
+
+## 8. 与真实 Git 的兼容边界
+
+| 能力 | v0.1 | 说明 |
+|---|---|---|
+| 对象/引用/tree/commit 格式 | ✅ 兼容 | `git log`/`cat-file`/`fsck`/`show`/`diff` 通过 |
+| 读取 loose + packed 对象 | ✅ | pack v2/v1 idx、OFS/REF delta、packed-refs、worktree、bare |
+| 读取 reflog / notes / replace / alternates | ❌ | 不展示；不影响常规仓库 |
+| `git status` 读取 mygit 暂存区 | ❌ | 二进制 DIRC 不在 v0.1 范围 |
+| merge / rebase / cherry-pick / stash | ❌ | 可读取已有 merge 提交，不能创建 |
+| push / pull / fetch / remote / clone | ❌ | 本地工具，不联网 |
+| packfile **写入** | ❌ | 只读支持；mygit 写 loose objects |
+| 重命名检测 | ❌ | 表达为 deleted + added |
+| submodule（gitlink 160000） | ❌ | 读取时忽略 |
+| 非 UTF-8 路径/内容 | ⚠️ | 路径以替换字符显示；内容按二进制兜底 |
+
+## 9. 代码地图
+
+```text
+backend/
+  mygit/
+    objects.py   # 哈希、loose/pack 读取、delta、tree/commit/tag 编解码、日期
+    refs.py      # HEAD、分支、标签、packed-refs、rev 解析、写 refs
+    config.py    # 最小 git config 解析 + 提交身份
+    index.py     # 简化暂存区（JSON）
+    diff.py      # 文本判定、unified diff、增删统计、截断
+    repo.py      # 仓库发现、图/详情/树/对象数据层、add/status/commit/branch/checkout/diff
+    web.py       # HTTP 服务、API 路由、静态资源/SPA、CORS、错误格式
+    cli.py       # argparse CLI 与输出格式
+  tests/         # 58 个 unittest（对象/CLI/Web/packfile/worktree/bare）
+frontend/        # Vite + React + TypeScript 可视化（见 frontend/README.md）
+docs/            # 需求、API 契约、mock、本文件、logo
+```
+
+## 10. 可以继续做什么
+
+- 对齐真实 `.git/index`（DIRC），让 `git status` 也能读懂；
+- merge / rebase 与冲突处理；
+- 重命名检测（相似度）、gitlinks 展示；
+- 支持 `fetch/push`（smart HTTP 协议）——那就真的能替代 Git 的一小部分了；
+- Web 端增加提交对比、搜索、分支图过滤、暗/亮主题切换；
+- 把 `mygit` 打包为独立可执行文件（PyInstaller / uv）方便分发。
+
+## 参考
+
+- Pro Git, *Git Internals*（objects / refs / packfiles）
+- *Write yourself a Git*（wyag）——按原理自己实现一遍是最快的理解方式
+- Git 源码中的 `Documentation/technical/pack-format.txt`、`Documentation/gitformat-index.txt`

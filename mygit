@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# mygit launcher — run `python -m mygit` from any directory without installing.
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+PYTHONPATH="$DIR/backend${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m mygit "$@"
