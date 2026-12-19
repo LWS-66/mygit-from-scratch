@@ -34,10 +34,12 @@ export function laneColor(lane: number): string {
  * (text) and the graph (SVG) always line up: row r is centred at
  * `rowHeight * r + rowHeight / 2`.
  *
- * Every edge in the layout is a segment between two adjacent rows: a vertical
- * run (`fromLane === toLane`) or a diagonal (merge / branch collapse).
- * Edges whose parent is missing from the list (dangling, truncated response)
- * are never drawn.
+ * Edges come from `layoutGraph` and are direct parent-child edges: each runs
+ * from the child node's `(fromRow, fromLane)` to the parent node's
+ * `(toRow, toLane)` and may span several rows. Same-lane edges are straight
+ * vertical runs; lane changes (merge parents / branches converging on a shared
+ * parent) are cubic curves. Edges whose parent is missing from the list
+ * (dangling, truncated response) are never drawn.
  */
 export const GraphCanvas = memo(function GraphCanvas({
   layout,
@@ -70,10 +72,9 @@ export const GraphCanvas = memo(function GraphCanvas({
         const y1 = y(edge.fromRow);
         const x2 = x(edge.toLane);
         const y2 = y(edge.toRow);
-        // Colour follows the lower lane for verticals and the destination lane
-        // for diagonals, so consecutive segments of one lane share a colour.
-        const lowerLane = edge.toLane;
-        const color = laneColor(lowerLane);
+        // Colour follows the target (parent) lane, so every edge converging on
+        // a node shares that node's colour and the graph reads as lanes.
+        const color = laneColor(edge.toLane);
         const path =
           x1 === x2
             ? `M ${x1} ${y1} L ${x2} ${y2}`
@@ -92,6 +93,8 @@ export const GraphCanvas = memo(function GraphCanvas({
             data-to={edge.to}
             data-from-lane={edge.fromLane}
             data-to-lane={edge.toLane}
+            data-from-row={edge.fromRow}
+            data-to-row={edge.toRow}
             data-dangling={edge.dangling ? "true" : "false"}
           />
         );

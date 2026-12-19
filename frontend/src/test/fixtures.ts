@@ -89,7 +89,13 @@ function summary(
   };
 }
 
-/** main: c6(merge) ← c4 ← c3 ← c2 ← c1 ← c0 ; feature/graph: c5 ← c3 */
+/**
+ * main: c6(merge) ← c4 ← c3 ← c2 ← c1 ← c0 ; feature/graph: c5 ← c3.
+ *
+ * The array is in the contract's topological order: every commit appears
+ * before all of its parents (c4 and c5 both come before c3). This is also the
+ * exact order the backend's Kahn/heap `_topo_order` produces for this graph.
+ */
 export const graphCommits: CommitSummary[] = [
   summary(H.c6, [H.c4, H.c5], "2026-12-19T14:30:00+08:00", "Merge branch 'feature/graph'", {
     refs: [
@@ -99,10 +105,10 @@ export const graphCommits: CommitSummary[] = [
     is_head: true,
   }),
   summary(H.c4, [H.c3], "2026-12-18T09:15:00+08:00", "docs: 补充 Git 内部原理说明"),
-  summary(H.c3, [H.c2], "2026-12-17T16:40:00+08:00", "feat: 实现 branch 与 checkout"),
   summary(H.c5, [H.c3], "2026-12-17T11:05:00+08:00", "feat: 添加提交图布局算法", {
     refs: [{ type: "branch", name: "feature/graph" }],
   }),
+  summary(H.c3, [H.c2], "2026-12-17T16:40:00+08:00", "feat: 实现 branch 与 checkout"),
   summary(H.c2, [H.c1], "2026-12-16T14:20:00+08:00", "feat: 实现暂存区与 commit / log"),
   summary(H.c1, [H.c0], "2026-12-15T21:30:00+08:00", "feat: 实现对象存储与 hash-object"),
   summary(H.c0, [], "2026-12-15T10:00:00+08:00", "chore: 初始化仓库结构"),
@@ -120,12 +126,23 @@ export function makeCommits(overrides: Partial<CommitsResponse> = {}): CommitsRe
   };
 }
 
-/** A truncated response: last commit's parent is missing from the list. */
+/** Picks commits from `graphCommits` by hash, preserving the given order. */
+function pickGraphCommits(...hashes: string[]): CommitSummary[] {
+  return hashes.map((hash) => {
+    const commit = graphCommits.find((candidate) => candidate.hash === hash);
+    if (!commit) throw new Error(`unknown graph fixture commit: ${hash}`);
+    return commit;
+  });
+}
+
+/** A truncated response: the last commit's parents are missing from the list. */
 export function makeTruncatedCommits(): CommitsResponse {
-  const subset = graphCommits.slice(0, 5);
+  const subset = graphCommits.slice(0, 5); // c6, c4, c5, c3, c2
   const truncatedLast: CommitSummary = {
     ...subset[subset.length - 1],
-    parents: [H.c0, H.missingParent],
+    // c2's real parent c1 is beyond the page; missingParent is not in the repo
+    // at all. Neither may be drawn; both must be tolerated.
+    parents: [H.c1, H.missingParent],
   };
   const commits = [...subset.slice(0, -1), truncatedLast];
   return {
@@ -137,6 +154,100 @@ export function makeTruncatedCommits(): CommitsResponse {
     commits,
   };
 }
+
+/**
+ * `?branch=<tag>`: the API resolves the tag to a commit and reports
+ * `branch: null`, `head: <target hash>`. The tag points at c4 (reachable:
+ * c4 ← c3 ← c2 ← c1 ← c0), which is NOT the repository HEAD c6, so tests can
+ * tell "the selected target" from "the repository HEAD".
+ */
+export function makeTagTargetCommits(): CommitsResponse {
+  return {
+    branch: null,
+    head: H.c4,
+    total: 5,
+    limit: 50,
+    has_more: false,
+    commits: pickGraphCommits(H.c4, H.c3, H.c2, H.c1, H.c0),
+  };
+}
+
+/**
+ * `?branch=<commit hash>`: same shape as a tag target — `branch: null` and
+ * `head` is the requested commit (c3, reachable: c3 ← c2 ← c1 ← c0).
+ */
+export function makeHashTargetCommits(): CommitsResponse {
+  return {
+    branch: null,
+    head: H.c3,
+    total: 4,
+    limit: 50,
+    has_more: false,
+    commits: pickGraphCommits(H.c3, H.c2, H.c1, H.c0),
+  };
+}
+
+/* --------------------------- graph geometry fixtures ----------------------- */
+
+/** Hashes for the dedicated fork/join and merge geometry fixtures. */
+export const G = {
+  a: h("a1".repeat(20)),
+  b: h("b2".repeat(20)),
+  c: h("c3".repeat(20)),
+  d: h("d4".repeat(20)),
+  e: h("e5".repeat(20)),
+  f: h("f6".repeat(20)),
+};
+
+/**
+ * Fork/join geometry fixture (topological order: every parent is below):
+ *
+ *   row0 a (lane 0) ─┐
+ *   row1 b (lane 1) ─┴→ row2 c (lane 0) → row3 d (lane 0)
+ *
+ * `b → c` must bend from lane 1 into c's node on lane 0 (never a dangling
+ * vertical in lane 1).
+ */
+export const forkJoinCommits: CommitSummary[] = [
+  summary(G.a, [G.c], "2026-12-19T10:00:00+08:00", "feat: 分支 A 的提交"),
+  summary(G.b, [G.c], "2026-12-19T09:00:00+08:00", "feat: 分支 B 的提交"),
+  summary(G.c, [G.d], "2026-12-18T10:00:00+08:00", "feat: 汇聚提交"),
+  summary(G.d, [], "2026-12-17T10:00:00+08:00", "chore: 根提交"),
+];
+
+export const forkJoinCommitsResponse: CommitsResponse = {
+  branch: "main",
+  head: G.a,
+  total: forkJoinCommits.length,
+  limit: 50,
+  has_more: false,
+  commits: forkJoinCommits,
+};
+
+/**
+ * Merge geometry fixture (topological order):
+ *
+ *   row0 e (lane 0) ──→ row1 c (lane 0) ──→ row3 f (lane 0)
+ *          └──────────→ row2 d (lane 1) ──→ f
+ *
+ * `e → d` bends 0→1; `d → f` bends 1→0 into f's node (also spans rows 1→3 and
+ * 2→3 respectively).
+ */
+export const mergeCommits: CommitSummary[] = [
+  summary(G.e, [G.c, G.d], "2026-12-19T10:00:00+08:00", "Merge branch 'feature'"),
+  summary(G.c, [G.f], "2026-12-18T10:00:00+08:00", "feat: 分支 C 的提交"),
+  summary(G.d, [G.f], "2026-12-18T09:00:00+08:00", "feat: 分支 D 的提交"),
+  summary(G.f, [], "2026-12-17T10:00:00+08:00", "chore: 根提交"),
+];
+
+export const mergeCommitsResponse: CommitsResponse = {
+  branch: "main",
+  head: G.e,
+  total: mergeCommits.length,
+  limit: 50,
+  has_more: false,
+  commits: mergeCommits,
+};
 
 export const featureCommits: CommitsResponse = {
   branch: "feature/graph",
@@ -266,6 +377,43 @@ export function makeMixedCommitDetail(): CommitDetail {
   });
 }
 
+/**
+ * Commit detail with a trailing-newline change (`notes.txt`) and a mode-only
+ * change (`scripts/run.sh`: 100644 → 100755, content identical). Files are in
+ * the contract's ascending path order; the mode-only file has 0/0 line stats.
+ */
+export function makeModeChangeCommitDetail(): CommitDetail {
+  return makeCommitDetail({
+    hash: H.c4,
+    short: H.c4.slice(0, 7),
+    subject: "chore: 调整脚本权限并修正文件末尾换行",
+    message: "chore: 调整脚本权限并修正文件末尾换行",
+    stats: { files_changed: 2, insertions: 1, deletions: 1 },
+    files: [
+      {
+        path: "notes.txt",
+        old_path: null,
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+        binary: false,
+        old_hash: h("d4e5f60718293a4b5c6d7e8f9012345678901234"),
+        new_hash: h("e5f60718293a4b5c6d7e8f901234567890123456"),
+      },
+      {
+        path: "scripts/run.sh",
+        old_path: null,
+        status: "modified",
+        additions: 0,
+        deletions: 0,
+        binary: false,
+        old_hash: h("f60718293a4b5c6d7e8f90123456789012345678"),
+        new_hash: h("0718293a4b5c6d7e8f901234567890123456789a"),
+      },
+    ],
+  });
+}
+
 /* --------------------------------- diffs ---------------------------------- */
 
 export function makeDiff(overrides: Partial<CommitDiffResponse> = {}): CommitDiffResponse {
@@ -315,6 +463,113 @@ export function makeModifiedDiff(): CommitDiffResponse {
       "+another new line",
       " context line",
       "\\ No newline at end of file",
+      "",
+    ].join("\n"),
+  };
+}
+
+/**
+ * Mode-only change: content is identical, only the mode changes from 100644 to
+ * 100755. Per the contract this is `modified` with `old mode`/`new mode`
+ * headers, no hunk and 0 additions / 0 deletions.
+ */
+export function makeModeOnlyDiff(): CommitDiffResponse {
+  return {
+    rev: H.c4,
+    path: "scripts/run.sh",
+    old_path: null,
+    status: "modified",
+    binary: false,
+    truncated: false,
+    additions: 0,
+    deletions: 0,
+    patch: [
+      "diff --git a/scripts/run.sh b/scripts/run.sh",
+      "old mode 100644",
+      "new mode 100755",
+      "",
+    ].join("\n"),
+  };
+}
+
+/** Mode change plus a content change: old/new mode headers followed by a hunk. */
+export function makeModeAndContentDiff(): CommitDiffResponse {
+  return {
+    rev: H.c4,
+    path: "scripts/run.sh",
+    old_path: null,
+    status: "modified",
+    binary: false,
+    truncated: false,
+    additions: 1,
+    deletions: 1,
+    patch: [
+      "diff --git a/scripts/run.sh b/scripts/run.sh",
+      "old mode 100644",
+      "new mode 100755",
+      "--- a/scripts/run.sh",
+      "+++ b/scripts/run.sh",
+      "@@ -1,2 +1,2 @@",
+      " #!/bin/sh",
+      "-echo old",
+      "+echo new",
+      "",
+    ].join("\n"),
+  };
+}
+
+/**
+ * Trailing-newline change: the old file ends with "\n", the new file does not.
+ * `\ No newline at end of file` follows the `+` line (new side).
+ */
+export function makeNoeolDiff(): CommitDiffResponse {
+  return {
+    rev: H.c4,
+    path: "notes.txt",
+    old_path: null,
+    status: "modified",
+    binary: false,
+    truncated: false,
+    additions: 1,
+    deletions: 1,
+    patch: [
+      "diff --git a/notes.txt b/notes.txt",
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@ -1,2 +1,2 @@",
+      " alpha",
+      "-beta",
+      "+beta",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n"),
+  };
+}
+
+/**
+ * Trailing-newline change in the other direction: the old file has no final
+ * newline, the new file has one. `\ No newline at end of file` follows the `-`
+ * line (old side).
+ */
+export function makeOldNoeolDiff(): CommitDiffResponse {
+  return {
+    rev: H.c4,
+    path: "notes.txt",
+    old_path: null,
+    status: "modified",
+    binary: false,
+    truncated: false,
+    additions: 1,
+    deletions: 1,
+    patch: [
+      "diff --git a/notes.txt b/notes.txt",
+      "--- a/notes.txt",
+      "+++ b/notes.txt",
+      "@@ -1,2 +1,2 @@",
+      " alpha",
+      "-beta",
+      "\\ No newline at end of file",
+      "+beta",
       "",
     ].join("\n"),
   };

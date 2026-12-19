@@ -21,6 +21,16 @@ function LineNumber({ value }: { value: number | null }) {
   return <span className="diff__lineno">{value === null ? "" : value}</span>;
 }
 
+/**
+ * Git's `\ No newline at end of file` note: the leading backslash is the row
+ * marker (rendered in the marker gutter), the rest — including the separating
+ * space — is the message. Stripping only the backslash keeps the full row
+ * reading exactly like git's output, with a single "\".
+ */
+function noeolMessage(text: string): string {
+  return text.replace(/^\\/, "");
+}
+
 /** Renders the parsed unified diff: file headers, hunk headers, +/−/context. */
 function PatchBody({ patch }: { patch: string }) {
   const files = useMemo(() => parsePatch(patch), [patch]);
@@ -42,7 +52,9 @@ function PatchBody({ patch }: { patch: string }) {
                 <span className="diff__marker" aria-hidden="true">
                   {line.kind === "noeol" ? "\\" : " "}
                 </span>
-                <span className="diff__content">{line.kind === "noeol" ? line.text : line.text}</span>
+                <span className="diff__content">
+                  {line.kind === "noeol" ? noeolMessage(line.text) : line.text}
+                </span>
               </div>
             ))}
             {file.hunks.map((hunk, hunkIndex) => {
@@ -104,7 +116,7 @@ function PatchBody({ patch }: { patch: string }) {
                           <span className="diff__marker" aria-hidden="true">
                             \
                           </span>
-                          <span className="diff__content">{line.text}</span>
+                          <span className="diff__content">{noeolMessage(line.text)}</span>
                         </div>
                       );
                     }

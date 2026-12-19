@@ -154,18 +154,33 @@ function RepoOverview({
 /* Commit row                                                                 */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * One commit row: a single `<li>` inside the `<ol className="commit-list">`.
+ * It owns both the list-item class (`commit-list__item`, needed for the
+ * layout/min-width rule) and the row class (`commit-row`, hover/border rule),
+ * plus the hover handler that highlights the matching graph node. Keeping the
+ * `<li>` here (and not wrapping it again at the call site) is what avoids
+ * `validateDOMNesting`: `<li>` cannot be a descendant of `<li>`.
+ */
 function CommitRow({
   commit,
   index,
   branch,
+  onMouseEnter,
 }: {
   commit: CommitSummary;
   index: number;
   branch: string;
+  onMouseEnter: () => void;
 }) {
   const isMerge = commit.parents.length > 1;
   return (
-    <li className="commit-row" data-testid="commit-row" data-hash={commit.hash}>
+    <li
+      className="commit-list__item commit-row"
+      data-testid="commit-row"
+      data-hash={commit.hash}
+      onMouseEnter={onMouseEnter}
+    >
       <Link
         to={commitHref(commit.hash)}
         className="commit-row__link"
@@ -276,7 +291,17 @@ export function CommitGraphPage() {
     return names;
   }, [repoState.data, branch]);
 
-  const treeRev = commitsState.data?.branch || repoState.data?.head.branch || "HEAD";
+  // The tree link targets whatever commit is being viewed. For a branch target
+  // `commits.branch` is that branch; for a tag/hash target the API reports
+  // `branch: null` and `head` = the resolved target commit, so the link goes to
+  // `/tree/<target hash>` instead of falling back to the repository HEAD branch
+  // (`main`). Only when neither response has a target (loading / empty repo)
+  // does it fall back to the HEAD branch / "HEAD".
+  const treeRev =
+    commitsState.data?.branch ??
+    commitsState.data?.head ??
+    repoState.data?.head.branch ??
+    "HEAD";
   const canTree = repoState.status === "success" && !repoState.data?.head.unborn;
 
   /* ------------------------------- render ---------------------------------- */
@@ -370,7 +395,7 @@ export function CommitGraphPage() {
             className={canTree ? "btn btn--ghost" : "btn btn--ghost btn--disabled"}
             aria-disabled={canTree ? undefined : true}
             tabIndex={canTree ? undefined : -1}
-            title={canTree ? "在文件树中浏览当前分支 HEAD 的文件" : "仓库还没有提交，无法浏览文件树"}
+            title={canTree ? "在文件树中浏览当前查看目标（分支 / 标签 / 提交）的文件" : "仓库还没有提交，无法浏览文件树"}
           >
             浏览文件树
           </Link>
@@ -476,13 +501,13 @@ export function CommitGraphPage() {
                   onMouseLeave={() => setHoveredHash(null)}
                 >
                   {commitsState.data.commits.map((commit, index) => (
-                    <li
+                    <CommitRow
                       key={commit.hash}
-                      className="commit-list__item"
+                      commit={commit}
+                      index={index}
+                      branch={branch}
                       onMouseEnter={() => setHoveredHash(commit.hash)}
-                    >
-                      <CommitRow commit={commit} index={index} branch={branch} />
-                    </li>
+                    />
                   ))}
                 </ol>
               </div>

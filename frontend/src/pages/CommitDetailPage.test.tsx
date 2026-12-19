@@ -6,7 +6,10 @@ import {
   makeCommitDetail,
   makeDiff,
   makeMixedCommitDetail,
+  makeModeChangeCommitDetail,
+  makeModeOnlyDiff,
   makeModifiedDiff,
+  makeNoeolDiff,
   makeRepo,
 } from "../test/fixtures";
 import { routeFetch } from "../test/mockFetch";
@@ -386,6 +389,82 @@ describe("提交详情页 /commit/:hash", () => {
     renderApp(`/commit/${encodeURIComponent(H.c4)}`);
     await screen.findByTestId("full-hash");
     expect(mock.urls()).toContain(`/api/commits/${H.c4}`);
+  });
+
+  it("mode-only 变更：文件行与 diff 显示 0/0，单文件 diff 展示 old/new mode 且不当作空 patch", async () => {
+    routeFetch({
+      "/api/repo": repoRoute(),
+      [`/api/commits/${H.c4}`]: { body: makeModeChangeCommitDetail() },
+      [diffUrl(H.c4, "notes.txt")]: { body: makeNoeolDiff() },
+      [diffUrl(H.c4, "scripts/run.sh")]: { body: makeModeOnlyDiff() },
+    });
+    const user = userEvent.setup();
+    renderApp(`/commit/${H.c4}`);
+
+    // 文件列表：mode-only 文件行显示「修改」与 +0 / −0。
+    const modeRow = await screen.findByTestId("file-row-scripts/run.sh");
+    expect(modeRow).toHaveTextContent("修改");
+    expect(modeRow).toHaveTextContent("+0");
+    expect(modeRow).toHaveTextContent("−0");
+    await user.click(modeRow);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("diff-view")).toHaveTextContent("old mode 100644"),
+    );
+    const diff = screen.getByTestId("diff-view");
+    expect(diff).toHaveTextContent("scripts/run.sh");
+    expect(diff).toHaveTextContent("new mode 100755");
+    // 0/0 统计仍显示；不会被误判为「没有文本差异」或二进制。
+    expect(diff).toHaveTextContent("+0");
+    expect(diff).toHaveTextContent("−0");
+    expect(screen.queryByTestId("diff-empty")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("diff-binary")).not.toBeInTheDocument();
+    // 只有文件头 + 两行 mode 元信息，没有 hunk / +− 行。
+    expect(diff.querySelector(".diff__fileheader")).toHaveTextContent(
+      "diff --git a/scripts/run.sh b/scripts/run.sh",
+    );
+    expect(
+      Array.from(diff.querySelectorAll(".diff__line--meta")).map(
+        (line) => line.querySelector(".diff__content")?.textContent,
+      ),
+    ).toEqual(["old mode 100644", "new mode 100755"]);
+    expect(diff.querySelector(".diff__hunkheader")).toBeNull();
+    expect(
+      diff.querySelectorAll('[data-kind="add"], [data-kind="del"], [data-kind="context"]'),
+    ).toHaveLength(0);
+    // 提交级统计仍是完整值（另一个文件的 1 插入 1 删除）。
+    expect(screen.getByTestId("commit-stats")).toHaveTextContent("2 个文件");
+    expect(screen.getByTestId("commit-stats")).toHaveTextContent("+1");
+    expect(screen.getByTestId("commit-stats")).toHaveTextContent("−1");
+  });
+
+  it("末尾换行变化：单文件 diff 展示 noeol 提示且行号/统计正确", async () => {
+    routeFetch({
+      "/api/repo": repoRoute(),
+      [`/api/commits/${H.c4}`]: { body: makeModeChangeCommitDetail() },
+      [diffUrl(H.c4, "notes.txt")]: { body: makeNoeolDiff() },
+      [diffUrl(H.c4, "scripts/run.sh")]: { body: makeModeOnlyDiff() },
+    });
+    renderApp(`/commit/${H.c4}`);
+
+    // notes.txt 是文件列表第一项，自动选中并请求 diff。
+    const diff = await screen.findByTestId("diff-view");
+    await waitFor(() => expect(diff).toHaveTextContent("No newline at end of file"));
+    expect(diff).toHaveTextContent("notes.txt");
+    const noeol = diff.querySelector(".diff__line--noeol")!;
+    // 整行恰好一个反斜杠（与 git 原文一致）；noeol 提示行不占行号。
+    expect(noeol.textContent).toBe("\\ No newline at end of file");
+    expect(noeol.textContent?.match(/\\/g)).toHaveLength(1);
+    expect(noeol.querySelectorAll(".diff__lineno")).toHaveLength(0);
+    // 统计与 +/− 行号保留。
+    expect(diff).toHaveTextContent("+1");
+    expect(diff).toHaveTextContent("−1");
+    const del = diff.querySelector('[data-kind="del"]')!;
+    const add = diff.querySelector('[data-kind="add"]')!;
+    expect(del.querySelectorAll(".diff__lineno")[0]).toHaveTextContent("2");
+    expect(add.querySelectorAll(".diff__lineno")[1]).toHaveTextContent("2");
+    expect(add).toHaveTextContent("beta");
+    expect(screen.queryByTestId("diff-empty")).not.toBeInTheDocument();
   });
 
   it("从详情页点击「浏览该提交文件树」进入 /tree/<hash>", async () => {
