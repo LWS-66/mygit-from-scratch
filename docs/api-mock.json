@@ -1,0 +1,477 @@
+{
+  "_comment": "mygit API v1 mock 数据。hash/日期/文件均为示意；结构与 docs/api-contract.md 一致。",
+  "health": {
+    "status": "ok",
+    "name": "mygit",
+    "version": "0.1.0",
+    "api_version": 1
+  },
+  "repo": {
+    "name": "mygit-from-scratch",
+    "path": "D:\\mygit",
+    "git_dir": "D:\\mygit\\.git",
+    "is_bare": false,
+    "head": {
+      "branch": "main",
+      "commit": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+      "detached": false,
+      "unborn": false
+    },
+    "branches": [
+      {
+        "name": "feature/graph",
+        "hash": "6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091",
+        "short": "6e7f809",
+        "is_head": false
+      },
+      {
+        "name": "main",
+        "hash": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+        "short": "8f90a1b",
+        "is_head": true
+      }
+    ],
+    "tags": [
+      {
+        "name": "v0.1.0",
+        "hash": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+        "short": "8f90a1b"
+      }
+    ]
+  },
+  "commits": {
+    "branch": "main",
+    "head": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+    "total": 7,
+    "limit": 50,
+    "has_more": false,
+    "commits": [
+      {
+        "hash": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+        "short": "8f90a1b",
+        "parents": [
+          "5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80",
+          "6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091"
+        ],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-19T14:30:00+08:00",
+        "subject": "Merge branch 'feature/graph'",
+        "refs": [
+          { "type": "branch", "name": "main" },
+          { "type": "tag", "name": "v0.1.0" }
+        ],
+        "is_head": true
+      },
+      {
+        "hash": "5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80",
+        "short": "5d6e7f8",
+        "parents": ["4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-18T09:15:00+08:00",
+        "subject": "docs: 补充 Git 内部原理说明",
+        "refs": [],
+        "is_head": false
+      },
+      {
+        "hash": "4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f",
+        "short": "4c5d6e7",
+        "parents": ["3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-17T16:40:00+08:00",
+        "subject": "feat: 实现 branch 与 checkout",
+        "refs": [],
+        "is_head": false
+      },
+      {
+        "hash": "6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091",
+        "short": "6e7f809",
+        "parents": ["3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-17T11:05:00+08:00",
+        "subject": "feat: 添加提交图布局算法",
+        "refs": [{ "type": "branch", "name": "feature/graph" }],
+        "is_head": false
+      },
+      {
+        "hash": "3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e",
+        "short": "3b4c5d6",
+        "parents": ["2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-16T14:20:00+08:00",
+        "subject": "feat: 实现暂存区与 commit / log",
+        "refs": [],
+        "is_head": false
+      },
+      {
+        "hash": "2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d",
+        "short": "2a3b4c5",
+        "parents": ["1f2e3d4c5b6a7988172635445362718091a2b3c4"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-15T21:30:00+08:00",
+        "subject": "feat: 实现对象存储与 hash-object / cat-file",
+        "refs": [],
+        "is_head": false
+      },
+      {
+        "hash": "1f2e3d4c5b6a7988172635445362718091a2b3c4",
+        "short": "1f2e3d4",
+        "parents": [],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-15T10:00:00+08:00",
+        "subject": "chore: 初始化仓库结构",
+        "refs": [],
+        "is_head": false
+      }
+    ]
+  },
+  "commits_feature": {
+    "branch": "feature/graph",
+    "head": "6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091",
+    "total": 4,
+    "limit": 50,
+    "has_more": false,
+    "commits": [
+      {
+        "hash": "6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091",
+        "short": "6e7f809",
+        "parents": ["3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-17T11:05:00+08:00",
+        "subject": "feat: 添加提交图布局算法",
+        "refs": [{ "type": "branch", "name": "feature/graph" }],
+        "is_head": false
+      },
+      {
+        "hash": "3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e",
+        "short": "3b4c5d6",
+        "parents": ["2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-16T14:20:00+08:00",
+        "subject": "feat: 实现暂存区与 commit / log",
+        "refs": [],
+        "is_head": false
+      },
+      {
+        "hash": "2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d",
+        "short": "2a3b4c5",
+        "parents": ["1f2e3d4c5b6a7988172635445362718091a2b3c4"],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-15T21:30:00+08:00",
+        "subject": "feat: 实现对象存储与 hash-object / cat-file",
+        "refs": [],
+        "is_head": false
+      },
+      {
+        "hash": "1f2e3d4c5b6a7988172635445362718091a2b3c4",
+        "short": "1f2e3d4",
+        "parents": [],
+        "author": { "name": "kirito", "email": "kirito@example.com" },
+        "date": "2026-12-15T10:00:00+08:00",
+        "subject": "chore: 初始化仓库结构",
+        "refs": [],
+        "is_head": false
+      }
+    ]
+  },
+  "commit_detail": {
+    "hash": "5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80",
+    "short": "5d6e7f8",
+    "tree": "6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1c2b3a4f5e",
+    "parents": ["4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f"],
+    "author": { "name": "kirito", "email": "kirito@example.com" },
+    "committer": { "name": "kirito", "email": "kirito@example.com" },
+    "author_date": "2026-12-18T09:15:00+08:00",
+    "commit_date": "2026-12-18T09:15:00+08:00",
+    "subject": "docs: 补充 Git 内部原理说明",
+    "message": "docs: 补充 Git 内部原理说明\n\n补全对象模型、引用与暂存区的图解。",
+    "refs": [],
+    "is_head": false,
+    "stats": { "files_changed": 2, "insertions": 27, "deletions": 1 },
+    "files": [
+      {
+        "path": "README.md",
+        "old_path": null,
+        "status": "modified",
+        "additions": 3,
+        "deletions": 1,
+        "binary": false,
+        "old_hash": "c3d4e5f60718293a4b5c6d7e8f90123456789012",
+        "new_hash": "d4e5f60718293a4b5c6d7e8f9012345678901234"
+      },
+      {
+        "path": "docs/internals.md",
+        "old_path": null,
+        "status": "added",
+        "additions": 24,
+        "deletions": 0,
+        "binary": false,
+        "old_hash": null,
+        "new_hash": "b2c3d4e5f60718293a4b5c6d7e8f901234567890"
+      }
+    ]
+  },
+  "merge_commit_detail": {
+    "hash": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+    "short": "8f90a1b",
+    "tree": "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d",
+    "parents": [
+      "5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80",
+      "6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091"
+    ],
+    "author": { "name": "kirito", "email": "kirito@example.com" },
+    "committer": { "name": "kirito", "email": "kirito@example.com" },
+    "author_date": "2026-12-19T14:30:00+08:00",
+    "commit_date": "2026-12-19T14:30:00+08:00",
+    "subject": "Merge branch 'feature/graph'",
+    "message": "Merge branch 'feature/graph'\n\n合并提交图布局与前端页面。",
+    "refs": [
+      { "type": "branch", "name": "main" },
+      { "type": "tag", "name": "v0.1.0" }
+    ],
+    "is_head": true,
+    "stats": { "files_changed": 5, "insertions": 103, "deletions": 0 },
+    "files": [
+      {
+        "path": "frontend/index.html",
+        "old_path": null,
+        "status": "added",
+        "additions": 12,
+        "deletions": 0,
+        "binary": false,
+        "old_hash": null,
+        "new_hash": "0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c"
+      },
+      {
+        "path": "frontend/package.json",
+        "old_path": null,
+        "status": "added",
+        "additions": 18,
+        "deletions": 0,
+        "binary": false,
+        "old_hash": null,
+        "new_hash": "e5f60718293a4b5c6d7e8f901234567890123456"
+      },
+      {
+        "path": "frontend/src/App.tsx",
+        "old_path": null,
+        "status": "added",
+        "additions": 46,
+        "deletions": 0,
+        "binary": false,
+        "old_hash": null,
+        "new_hash": "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f"
+      },
+      {
+        "path": "frontend/src/lib/graph.ts",
+        "old_path": null,
+        "status": "added",
+        "additions": 17,
+        "deletions": 0,
+        "binary": false,
+        "old_hash": null,
+        "new_hash": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+      },
+      {
+        "path": "frontend/src/main.tsx",
+        "old_path": null,
+        "status": "added",
+        "additions": 10,
+        "deletions": 0,
+        "binary": false,
+        "old_hash": null,
+        "new_hash": "f60718293a4b5c6d7e8f90123456789012345678"
+      }
+    ]
+  },
+  "commit_diff": {
+    "rev": "5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80",
+    "path": "docs/internals.md",
+    "old_path": null,
+    "status": "added",
+    "binary": false,
+    "truncated": false,
+    "additions": 24,
+    "deletions": 0,
+    "patch": "diff --git a/docs/internals.md b/docs/internals.md\nnew file mode 100644\n--- /dev/null\n+++ b/docs/internals.md\n@@ -0,0 +1,24 @@\n+# Git 内部原理\n+\n+## 1. 对象模型\n+Git 把内容统一存成四类对象：\n+\n+- `blob`：文件内容，不含文件名；\n+- `tree`：目录清单，记录 name / mode / hash；\n+- `commit`：一次提交，记录根 tree、父提交与说明；\n+- `tag`：带注释的标签。\n+\n+对象以内容寻址：`sha1(\"<type> <size>\\0\" + content)`。\n+\n+## 2. 引用\n+\n+- 分支是 `.git/refs/heads/<name>` 里的一行 commit hash；\n+- `HEAD` 指向当前分支或某个 commit；\n+- 标签在 `.git/refs/tags/`，annotated tag 需要 peel。\n+\n+## 3. 暂存区\n+\n+index 记录下一次提交的文件清单。\n+add 写入 blob 并更新 index；\n+commit 把 index 写成 tree，再包一层 commit。\n+\n"
+  },
+  "merge_commit_diff": {
+    "rev": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+    "path": "frontend/src/lib/graph.ts",
+    "old_path": null,
+    "status": "added",
+    "binary": false,
+    "truncated": false,
+    "additions": 17,
+    "deletions": 0,
+    "patch": "diff --git a/frontend/src/lib/graph.ts b/frontend/src/lib/graph.ts\nnew file mode 100644\n--- /dev/null\n+++ b/frontend/src/lib/graph.ts\n@@ -0,0 +1,17 @@\n+export interface GraphCommit {\n+  hash: string;\n+  parents: string[];\n+}\n+\n+export interface GraphLayout {\n+  lanes: Record<string, number>;\n+  edges: Array<{ from: string; to: string }>;\n+}\n+\n+export function layoutGraph(commits: GraphCommit[]): GraphLayout {\n+  const lanes: Record<string, number> = {};\n+  const edges: Array<{ from: string; to: string }> = [];\n+  const active: string[] = [];\n+  // ... 省略 lane 分配细节，完整实现见源码\n+  return { lanes, edges };\n+}\n"
+  },
+  "tree_root": {
+    "rev": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+    "path": "",
+    "hash": "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d",
+    "entries": [
+      {
+        "name": "backend",
+        "path": "backend",
+        "type": "tree",
+        "mode": "40000",
+        "hash": "4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a",
+        "short": "4f5a6b7",
+        "size": null
+      },
+      {
+        "name": "docs",
+        "path": "docs",
+        "type": "tree",
+        "mode": "40000",
+        "hash": "5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b",
+        "short": "5a4b3c2",
+        "size": null
+      },
+      {
+        "name": "frontend",
+        "path": "frontend",
+        "type": "tree",
+        "mode": "40000",
+        "hash": "6b5a4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b",
+        "short": "6b5a4c3",
+        "size": null
+      },
+      {
+        "name": ".gitignore",
+        "path": ".gitignore",
+        "type": "blob",
+        "mode": "100644",
+        "hash": "1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d",
+        "short": "1c2d3e4",
+        "size": 148
+      },
+      {
+        "name": "LICENSE",
+        "path": "LICENSE",
+        "type": "blob",
+        "mode": "100644",
+        "hash": "2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e",
+        "short": "2d3e4f5",
+        "size": 1064
+      },
+      {
+        "name": "README.md",
+        "path": "README.md",
+        "type": "blob",
+        "mode": "100644",
+        "hash": "d4e5f60718293a4b5c6d7e8f9012345678901234",
+        "short": "d4e5f60",
+        "size": 5120
+      },
+      {
+        "name": "pyproject.toml",
+        "path": "pyproject.toml",
+        "type": "blob",
+        "mode": "100644",
+        "hash": "3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f",
+        "short": "3e4f5a6",
+        "size": 640
+      }
+    ]
+  },
+  "tree_frontend_src": {
+    "rev": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+    "path": "frontend/src",
+    "hash": "7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d",
+    "entries": [
+      {
+        "name": "components",
+        "path": "frontend/src/components",
+        "type": "tree",
+        "mode": "40000",
+        "hash": "2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e",
+        "short": "2b3c4d5",
+        "size": null
+      },
+      {
+        "name": "lib",
+        "path": "frontend/src/lib",
+        "type": "tree",
+        "mode": "40000",
+        "hash": "4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70",
+        "short": "4d5e6f7",
+        "size": null
+      },
+      {
+        "name": "App.tsx",
+        "path": "frontend/src/App.tsx",
+        "type": "blob",
+        "mode": "100644",
+        "hash": "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
+        "short": "3c4d5e6",
+        "size": 420
+      },
+      {
+        "name": "main.tsx",
+        "path": "frontend/src/main.tsx",
+        "type": "blob",
+        "mode": "100644",
+        "hash": "f60718293a4b5c6d7e8f90123456789012345678",
+        "short": "f607182",
+        "size": 420
+      },
+      {
+        "name": "styles.css",
+        "path": "frontend/src/styles.css",
+        "type": "blob",
+        "mode": "100644",
+        "hash": "5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081",
+        "short": "5e6f708",
+        "size": 2600
+      }
+    ]
+  },
+  "object_blob": {
+    "hash": "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
+    "short": "3c4d5e6",
+    "type": "blob",
+    "size": 420,
+    "binary": false,
+    "truncated": false,
+    "text": "import { useEffect, useState } from \"react\";\nimport { CommitGraph } from \"./components/CommitGraph\";\n\nexport function App() {\n  const [repo, setRepo] = useState(null);\n\n  useEffect(() => {\n    fetch(\"/api/repo\")\n      .then((r) => r.json())\n      .then(setRepo);\n  }, []);\n\n  if (!repo) return <div className=\"loading\">加载仓库信息…</div>;\n  return <CommitGraph repo={repo} />;\n}\n"
+  },
+  "object_commit": {
+    "hash": "8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2",
+    "short": "8f90a1b",
+    "type": "commit",
+    "size": 312,
+    "binary": false,
+    "truncated": false,
+    "text": "tree 0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d\nparent 5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f80\nparent 6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091\nauthor kirito <kirito@example.com> 1797661800 +0800\ncommitter kirito <kirito@example.com> 1797661800 +0800\n\nMerge branch 'feature/graph'\n\n合并提交图布局与前端页面。\n"
+  },
+  "object_tree": {
+    "hash": "7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d",
+    "short": "7c6d5e4",
+    "type": "tree",
+    "size": 321,
+    "binary": false,
+    "truncated": false,
+    "text": "100644 blob 3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f\tApp.tsx\n40000 tree 2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e\tcomponents\n40000 tree 4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70\tlib\n100644 blob f60718293a4b5c6d7e8f90123456789012345678\tmain.tsx\n100644 blob 5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081\tstyles.css\n"
+  },
+  "errors": {
+    "not_found": {
+      "error": {
+        "code": "not_found",
+        "message": "Commit 'deadbeef' not found"
+      }
+    },
+    "invalid_request": {
+      "error": {
+        "code": "invalid_request",
+        "message": "Query parameter 'limit' must be an integer between 1 and 200"
+      }
+    },
+    "not_a_git_repo": {
+      "error": {
+        "code": "not_a_git_repo",
+        "message": "'D:\\not-a-repo' is not a Git repository"
+      }
+    }
+  }
+}
