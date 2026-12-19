@@ -13,6 +13,7 @@ import threading
 import traceback
 import urllib.parse
 import webbrowser
+from collections.abc import Iterable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -54,11 +55,43 @@ CONTENT_TYPES = {
     ".webmanifest": "application/manifest+json",
 }
 
-CORS_HEADERS = [
-    ("Access-Control-Allow-Origin", "*"),
-    ("Access-Control-Allow-Methods", "GET, OPTIONS"),
-    ("Access-Control-Allow-Headers", "Content-Type"),
-]
+CORS_ENV_VAR = "MYGIT_CORS_ORIGINS"
+CORS_ALLOW_METHODS = "GET, OPTIONS"
+CORS_ALLOW_HEADERS = "Content-Type"
+CORS_MAX_AGE = "600"
+
+
+def _normalize_cors_origins(origins: Iterable[str]) -> tuple[str, ...]:
+    """Trim, drop empty/wildcard entries and de-duplicate origins in order."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in origins:
+        origin = str(raw).strip()
+        # "*" is never treated as a wildcard: only exact configured origins
+        # are ever echoed back in Access-Control-Allow-Origin.
+        if not origin or origin == "*" or origin in seen:
+            continue
+        seen.add(origin)
+        result.append(origin)
+    return tuple(result)
+
+
+def resolve_cors_origins(
+    origins: Iterable[str] | str | None = None,
+) -> tuple[str, ...]:
+    """Resolve the exact CORS allowlist.
+
+    ``origins`` (already parsed from ``--allow-origin``) takes precedence when
+    given.  When it is ``None``, ``MYGIT_CORS_ORIGINS`` (comma separated) is
+    consulted instead.  An empty result means no cross-origin requests are
+    allowed and no CORS headers are sent at all.
+    """
+    if origins is None:
+        raw = os.environ.get(CORS_ENV_VAR, "")
+        return _normalize_cors_origins(raw.split(","))
+    if isinstance(origins, str):
+        return _normalize_cors_origins(origins.split(","))
+    return _normalize_cors_origins(origins)
 
 
 def default_frontend_dir() -> Path:
@@ -86,11 +119,14 @@ class MyGitHTTPServer(ThreadingHTTPServer):
         frontend_dir: Path,
         *,
         quiet: bool = True,
+        allow_origins: Iterable[str] | None = None,
     ) -> None:
         self.repository = repository
         self.frontend_dir = frontend_dir
         self.repo_lock = threading.Lock()
         self.quiet = quiet
+        # Exact allowlist; empty means "same-origin only" (no CORS headers).
+        self.allow_origins = resolve_cors_origins(allow_origins)
         super().__init__(server_address, MyGitRequestHandler)
 
 
@@ -109,6 +145,31 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
 
     # -- response helpers --------------------------------------------------
 
+    def _cors_headers(self, *, preflight: bool = False) -> list[tuple[str, str]]:
+        """CORS headers for this request; empty unless the Origin is allowlisted.
+
+        The origin is echoed verbatim only on an exact match with the configured
+        allowlist.  Preflight ``OPTIONS`` responses additionally advertise the
+        allowed methods/headers and a max-age.
+        """
+        origin = self.headers.get("Origin") if self.headers is not None else None
+        allowed = getattr(self.server, "allow_origins", ())
+        if not origin or origin not in allowed:
+            return []
+        headers = [
+            ("Access-Control-Allow-Origin", origin),
+            ("Vary", "Origin"),
+        ]
+        if preflight:
+            headers.extend(
+                [
+                    ("Access-Control-Allow-Methods", CORS_ALLOW_METHODS),
+                    ("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS),
+                    ("Access-Control-Max-Age", CORS_MAX_AGE),
+                ]
+            )
+        return headers
+
     def _send_bytes(
         self,
         status: int,
@@ -126,6 +187,9 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
         if extra_headers:
             for key, value in extra_headers:
                 self.send_header(key, value)
+        # Same CORS policy for normal, error and 405 responses.
+        for key, value in self._cors_headers():
+            self.send_header(key, value)
         self.end_headers()
         if body:
             try:
@@ -138,7 +202,7 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: int, payload: object) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers = list(CORS_HEADERS) + [("Cache-Control", "no-store")]
+        headers = [("Cache-Control", "no-store")]
         self._send_bytes(status, body, "application/json; charset=utf-8", headers)
 
     def _send_api_error(self, status: int, code: str, message: str, detail: str | None = None) -> None:
@@ -151,19 +215,16 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
-        if parsed.path == "/api" or parsed.path.startswith("/api/"):
-            self.send_response(HTTPStatus.NO_CONTENT)
-            for key, value in CORS_HEADERS:
-                self.send_header(key, value)
-            self.send_header("Access-Control-Max-Age", "600")
-            self.send_header("Connection", "close")
-            self.close_connection = True
-            self.end_headers()
-        else:
-            self.send_response(HTTPStatus.NO_CONTENT)
-            self.send_header("Connection", "close")
-            self.close_connection = True
-            self.end_headers()
+        is_api = parsed.path == "/api" or parsed.path.startswith("/api/")
+        self.send_response(HTTPStatus.NO_CONTENT)
+        if is_api:
+            # Advertised even without CORS configured; the API stays read-only.
+            self.send_header("Allow", "GET, OPTIONS")
+        for key, value in self._cors_headers(preflight=True):
+            self.send_header(key, value)
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
         try:
@@ -184,7 +245,8 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
     def _method_not_allowed(self) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api" or parsed.path.startswith("/api/"):
-            headers = [("Allow", "GET, OPTIONS")] + list(CORS_HEADERS)
+            # CORS headers (if any) are appended centrally by _send_bytes.
+            headers = [("Allow", "GET, OPTIONS")]
             body = json.dumps(
                 {"error": {"code": "method_not_allowed", "message": "This API is read-only; use GET"}},
                 ensure_ascii=False,
@@ -379,9 +441,16 @@ def create_server(
     frontend_dir: str | os.PathLike[str] | None = None,
     *,
     quiet: bool = True,
+    allow_origins: Iterable[str] | None = None,
 ) -> MyGitHTTPServer:
     resolved_frontend = resolve_frontend_dir(frontend_dir)
-    server = MyGitHTTPServer((host, int(port)), repository, resolved_frontend, quiet=quiet)
+    server = MyGitHTTPServer(
+        (host, int(port)),
+        repository,
+        resolved_frontend,
+        quiet=quiet,
+        allow_origins=allow_origins,
+    )
     return server
 
 
@@ -393,9 +462,17 @@ def serve(
     *,
     open_browser: bool = True,
     quiet: bool = False,
+    allow_origins: Iterable[str] | None = None,
 ) -> int:
     resolved_frontend = resolve_frontend_dir(frontend_dir)
-    server = create_server(repository, host=host, port=port, frontend_dir=resolved_frontend, quiet=quiet)
+    server = create_server(
+        repository,
+        host=host,
+        port=port,
+        frontend_dir=resolved_frontend,
+        quiet=quiet,
+        allow_origins=allow_origins,
+    )
     actual_port = server.server_address[1]
     display_host = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
     url = f"http://{display_host}:{actual_port}/"

@@ -131,6 +131,19 @@ class RefStore:
 
     # -- peeling / resolution ---------------------------------------------
 
+    def _head_target(self) -> str | None:
+        """Return the object id ``HEAD`` points at directly (no tag peeling)."""
+        head_path = self.git_dir / "HEAD"
+        try:
+            text = head_path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return None
+        if text.startswith("ref: "):
+            return self._lookup_ref(text[5:].strip())
+        if is_hex(text) and len(text) == 40:
+            return text.lower()
+        return None
+
     def peel_to_commit(self, sha: str) -> str | None:
         current = sha.lower()
         for _ in range(16):
@@ -149,45 +162,60 @@ class RefStore:
             return None
         return None
 
-    def resolve_commit(self, rev: str) -> str:
-        """Resolve HEAD / branch / tag / hash / short hash to a commit hash."""
+    def resolve_ref_object(self, rev: str) -> str:
+        """Resolve HEAD / branch / tag / ``refs/...`` / hash to an object id.
+
+        The *direct* target of the ref is returned without peeling annotated
+        tags, which is what ``cat-file`` needs (``git cat-file -t <tag>`` shows
+        ``tag``).  ``resolve_commit`` layers peeling on top for callers that
+        need a commit.
+        """
         if rev is None:
             raise InvalidRequest("Revision must not be empty")
         value = rev.strip()
         if not value:
             raise InvalidRequest("Revision must not be empty")
         if value == "HEAD":
-            state = self.head()
-            if state.commit:
-                return state.commit
-            raise NotFound("HEAD does not point to a commit yet")
+            target = self._head_target()
+            if not target:
+                raise NotFound("HEAD does not point to a commit yet")
+            return target
 
         refs = self.all_refs()
+        # Branches take precedence over tags with the same short name.
         candidates = [f"refs/heads/{value}", f"refs/tags/{value}"]
         if value.startswith("refs/"):
             candidates.append(value)
         for refname in candidates:
             if refname in refs:
-                commit = self.peel_to_commit(refs[refname])
-                if commit:
-                    return commit
-                raise NotFound(f"Revision '{value}' does not point to a commit")
+                return refs[refname]
 
         if is_hex(value):
             if len(value) < 4:
                 raise InvalidRequest("Revision prefix must be at least 4 hexadecimal characters")
             try:
-                target = self.store.resolve_prefix(value)
+                return self.store.resolve_prefix(value)
             except AmbiguousHash as exc:
                 raise AmbiguousHash(f"Ambiguous revision '{value}'") from exc
             except NotFound as exc:
                 raise NotFound(f"Commit '{value}' not found") from exc
-            commit = self.peel_to_commit(target)
-            if commit:
-                return commit
-            raise NotFound(f"Revision '{value}' does not point to a commit")
 
         raise NotFound(f"Revision '{value}' not found")
+
+    def resolve_commit(self, rev: str) -> str:
+        """Resolve HEAD / branch / tag / hash / short hash to a commit hash.
+
+        Annotated tags (including tag-to-tag chains) are peeled to a commit.
+        """
+        value = rev.strip() if rev is not None else ""
+        target = self.resolve_ref_object(rev)
+        commit = self.peel_to_commit(target)
+        if commit:
+            return commit
+        if value == "HEAD":
+            # Preserve the historical error for an unborn/non-commit HEAD.
+            raise NotFound("HEAD does not point to a commit yet")
+        raise NotFound(f"Revision '{value}' does not point to a commit")
 
     # -- listing -----------------------------------------------------------
 

@@ -229,6 +229,206 @@ class DiffTests(unittest.TestCase):
         ]
         self.assertEqual(count_patch_lines(diff_lines), (2, 1))
 
+    # -- mode changes and trailing newlines --------------------------------
+
+    def test_mode_only_patch(self):
+        result = make_patch(
+            b"same\n", b"same\n", "x.sh", old_mode="100644", new_mode="100755"
+        )
+        self.assertFalse(result.binary)
+        self.assertFalse(result.truncated)
+        self.assertEqual((result.additions, result.deletions), (0, 0))
+        self.assertEqual(
+            result.patch,
+            "diff --git a/x.sh b/x.sh\n"
+            "old mode 100644\n"
+            "new mode 100755\n",
+        )
+        self.assertNotIn("@@", result.patch)
+        self.assertNotIn("--- ", result.patch)
+        self.assertNotIn("+++ ", result.patch)
+
+    def test_mode_only_patch_include_patch_false(self):
+        result = make_patch(
+            b"same\n",
+            b"same\n",
+            "x.sh",
+            old_mode="100644",
+            new_mode="100755",
+            include_patch=False,
+        )
+        self.assertFalse(result.binary)
+        self.assertEqual((result.additions, result.deletions), (0, 0))
+        self.assertEqual(result.patch, "")
+        self.assertFalse(result.truncated)
+
+    def test_mode_only_patch_on_empty_files(self):
+        result = make_patch(
+            b"", b"", "empty.sh", old_mode="100644", new_mode="100755"
+        )
+        self.assertFalse(result.binary)
+        self.assertEqual((result.additions, result.deletions), (0, 0))
+        self.assertEqual(
+            result.patch,
+            "diff --git a/empty.sh b/empty.sh\n"
+            "old mode 100644\n"
+            "new mode 100755\n",
+        )
+
+    def test_mode_and_content_change_patch(self):
+        old = b"one\ntwo\n"
+        new = b"one\nTWO\nthree\n"
+        result = make_patch(old, new, "x.sh", old_mode="100644", new_mode="100755")
+        self.assertEqual((result.additions, result.deletions), (2, 1))
+        self.assertEqual(
+            result.patch,
+            "diff --git a/x.sh b/x.sh\n"
+            "old mode 100644\n"
+            "new mode 100755\n"
+            "--- a/x.sh\n"
+            "+++ b/x.sh\n"
+            "@@ -1,2 +1,3 @@\n"
+            " one\n"
+            "-two\n"
+            "+TWO\n"
+            "+three\n",
+        )
+        self.assertLess(result.patch.index("old mode 100644"), result.patch.index("--- a/x.sh"))
+
+    def test_trailing_newline_removed(self):
+        result = make_patch(b"a\n", b"a", "a.txt")
+        self.assertEqual((result.additions, result.deletions), (1, 1))
+        self.assertEqual(
+            result.patch,
+            "diff --git a/a.txt b/a.txt\n"
+            "--- a/a.txt\n"
+            "+++ b/a.txt\n"
+            "@@ -1 +1 @@\n"
+            "-a\n"
+            "+a\n"
+            "\\ No newline at end of file\n",
+        )
+        self.assertEqual(result.patch.count("\\ No newline at end of file"), 1)
+
+    def test_trailing_newline_added(self):
+        result = make_patch(b"a", b"a\n", "a.txt")
+        self.assertEqual((result.additions, result.deletions), (1, 1))
+        self.assertEqual(
+            result.patch,
+            "diff --git a/a.txt b/a.txt\n"
+            "--- a/a.txt\n"
+            "+++ b/a.txt\n"
+            "@@ -1 +1 @@\n"
+            "-a\n"
+            "\\ No newline at end of file\n"
+            "+a\n",
+        )
+
+    def test_no_newline_marker_on_both_sides(self):
+        result = make_patch(b"a\nb", b"a\nc", "a.txt")
+        self.assertEqual((result.additions, result.deletions), (1, 1))
+        self.assertEqual(
+            result.patch,
+            "diff --git a/a.txt b/a.txt\n"
+            "--- a/a.txt\n"
+            "+++ b/a.txt\n"
+            "@@ -1,2 +1,2 @@\n"
+            " a\n"
+            "-b\n"
+            "\\ No newline at end of file\n"
+            "+c\n"
+            "\\ No newline at end of file\n",
+        )
+        self.assertEqual(result.patch.count("\\ No newline at end of file"), 2)
+
+    def test_no_newline_marker_with_context(self):
+        result = make_patch(b"a\nb", b"A\nb", "a.txt")
+        self.assertEqual((result.additions, result.deletions), (1, 1))
+        self.assertEqual(
+            result.patch,
+            "diff --git a/a.txt b/a.txt\n"
+            "--- a/a.txt\n"
+            "+++ b/a.txt\n"
+            "@@ -1,2 +1,2 @@\n"
+            "-a\n"
+            "+A\n"
+            " b\n"
+            "\\ No newline at end of file\n",
+        )
+
+    def test_no_newline_marker_for_added_and_deleted_files(self):
+        added = make_patch(None, b"one\ntwo", "new.txt", new_mode="100644")
+        self.assertEqual((added.additions, added.deletions), (2, 0))
+        self.assertEqual(
+            added.patch,
+            "diff --git a/new.txt b/new.txt\n"
+            "new file mode 100644\n"
+            "--- /dev/null\n"
+            "+++ b/new.txt\n"
+            "@@ -0,0 +1,2 @@\n"
+            "+one\n"
+            "+two\n"
+            "\\ No newline at end of file\n",
+        )
+        deleted = make_patch(b"one\ntwo", None, "old.txt", old_mode="100644")
+        self.assertEqual((deleted.additions, deleted.deletions), (0, 2))
+        self.assertEqual(
+            deleted.patch,
+            "diff --git a/old.txt b/old.txt\n"
+            "deleted file mode 100644\n"
+            "--- a/old.txt\n"
+            "+++ /dev/null\n"
+            "@@ -1,2 +0,0 @@\n"
+            "-one\n"
+            "-two\n"
+            "\\ No newline at end of file\n",
+        )
+
+    def test_count_patch_lines_ignores_no_newline_markers_and_mode_headers(self):
+        diff_lines = [
+            "diff --git a/x b/x\n",
+            "old mode 100644\n",
+            "new mode 100755\n",
+            "--- a/x\n",
+            "+++ b/x\n",
+            "@@ -1,2 +1,2 @@\n",
+            " keep\n",
+            "-old\n",
+            "\\ No newline at end of file\n",
+            "+new\n",
+            "\\ No newline at end of file\n",
+        ]
+        self.assertEqual(count_patch_lines(diff_lines), (1, 1))
+        self.assertEqual(count_patch_lines(diff_lines[:3]), (0, 0))
+
+    def test_mode_only_patch_truncation(self):
+        full = make_patch(
+            b"same\n", b"same\n", "x.sh", old_mode="100644", new_mode="100755"
+        )
+        result = make_patch(
+            b"same\n",
+            b"same\n",
+            "x.sh",
+            old_mode="100644",
+            new_mode="100755",
+            budget=20,
+        )
+        self.assertTrue(result.truncated)
+        self.assertLessEqual(len(result.patch.encode("utf-8")), 20)
+        self.assertEqual(result.patch, full.patch[:20])
+        self.assertEqual((result.additions, result.deletions), (0, 0))
+        self.assertFalse(result.binary)
+
+    def test_truncation_respects_utf8_boundary(self):
+        new = (("中" * 100 + "\n") * 1200).encode("utf-8")  # > 360 KB
+        result = make_patch(b"", new, "big.txt")
+        self.assertTrue(result.truncated)
+        self.assertLessEqual(len(result.patch.encode("utf-8")), 200_000)
+        self.assertEqual(result.additions, 1200)
+        self.assertEqual(result.deletions, 0)
+        self.assertNotIn("\ufffd", result.patch)
+        self.assertIn("diff --git a/big.txt b/big.txt", result.patch)
+
 
 if __name__ == "__main__":
     unittest.main()

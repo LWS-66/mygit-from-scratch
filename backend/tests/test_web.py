@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -62,7 +64,10 @@ class WebApiTests(unittest.TestCase):
         cls.head = cls.repository.refs.head().commit
         cls.root_commit = cls.repository.read_commit(cls.head).parents[0]
         cls.feature_tip = cls.repository.refs.resolve_commit("feature")
-        cls.server, cls.port = helpers.start_server(cls.repository, frontend_dir=cls.dist)
+        # Deterministic default CORS policy: an ambient MYGIT_CORS_ORIGINS in
+        # the developer environment must not change what these tests assert.
+        with mock.patch.dict(os.environ, {"MYGIT_CORS_ORIGINS": ""}):
+            cls.server, cls.port = helpers.start_server(cls.repository, frontend_dir=cls.dist)
 
     @classmethod
     def tearDownClass(cls):
@@ -84,7 +89,12 @@ class WebApiTests(unittest.TestCase):
             {"status": "ok", "name": "mygit", "version": "0.1.0", "api_version": 1},
         )
         self.assertEqual(headers["content-type"], "application/json; charset=utf-8")
-        self.assertEqual(headers.get("access-control-allow-origin"), "*")
+        # Default policy: no CORS headers at all (no wildcard).
+        self.assertNotIn("access-control-allow-origin", headers)
+        self.assertNotIn("access-control-allow-methods", headers)
+        self.assertNotIn("access-control-allow-headers", headers)
+        self.assertNotIn("access-control-max-age", headers)
+        self.assertNotIn("vary", headers)
         self.assertEqual(headers.get("cache-control"), "no-store")
 
     def test_repo(self):
@@ -462,9 +472,14 @@ class WebApiTests(unittest.TestCase):
             self.port, "/api/repo", method="OPTIONS"
         )
         self.assertEqual(status, 204)
-        self.assertEqual(headers.get("access-control-allow-origin"), "*")
-        self.assertIn("GET", headers.get("access-control-allow-methods", ""))
         self.assertEqual(body, b"")
+        # OPTIONS still advertises its methods, but carries no CORS headers by
+        # default (no wildcard, no preflight headers).
+        self.assertEqual(headers.get("allow"), "GET, OPTIONS")
+        self.assertNotIn("access-control-allow-origin", headers)
+        self.assertNotIn("access-control-allow-methods", headers)
+        self.assertNotIn("access-control-allow-headers", headers)
+        self.assertNotIn("access-control-max-age", headers)
 
         status, headers, payload = helpers.http_json(
             self.port, "/api/repo", method="POST"
@@ -472,16 +487,60 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status, 405)
         self.assertEqual(payload["error"]["code"], "method_not_allowed")
         self.assertIn("GET", headers.get("allow", ""))
+        self.assertNotIn("access-control-allow-origin", headers)
 
         status, headers, body = helpers.http_request(
             self.port, "/api/health", method="HEAD"
         )
         self.assertEqual(status, 405)
         self.assertIn("GET", headers.get("allow", ""))
+        self.assertNotIn("access-control-allow-origin", headers)
 
         status, headers, body = helpers.http_request(self.port, "/", method="POST")
         self.assertEqual(status, 405)
         self.assertIn("GET", headers.get("allow", ""))
+        self.assertNotIn("access-control-allow-origin", headers)
+
+    def test_cors_headers_are_absent_by_default_and_for_foreign_origins(self):
+        evil = {"Origin": "https://evil.example"}
+        checks = (
+            ("GET", "/api/health", 200),
+            ("GET", "/api/repo", 200),
+            ("GET", "/", 200),
+            ("GET", "/api/commits/nope", 404),
+            ("GET", "/api/commits?limit=0", 400),
+            ("GET", "/api/does-not-exist", 404),
+            ("POST", "/api/repo", 405),
+            ("POST", "/", 405),
+            ("OPTIONS", "/api/repo", 204),
+        )
+        for request_headers in (None, evil):
+            for method, path, expected in checks:
+                with self.subTest(origin=request_headers, method=method, path=path):
+                    status, headers, _body = helpers.http_request(
+                        self.port, path, method=method, headers=request_headers
+                    )
+                    self.assertEqual(status, expected)
+                    for name in (
+                        "access-control-allow-origin",
+                        "access-control-allow-methods",
+                        "access-control-allow-headers",
+                        "access-control-max-age",
+                    ):
+                        self.assertNotIn(name, headers)
+                    self.assertNotIn("vary", headers)
+                    if expected == 405 or (method == "OPTIONS" and path.startswith("/api")):
+                        self.assertIn("GET", headers.get("allow", ""))
+                        self.assertIn("OPTIONS", headers.get("allow", ""))
+        # Non-/api OPTIONS remains 204 for both absent and foreign origins.
+        for request_headers in (None, evil):
+            status, headers, body = helpers.http_request(
+                self.port, "/", method="OPTIONS", headers=request_headers
+            )
+            self.assertEqual(status, 204)
+            self.assertEqual(body, b"")
+            self.assertNotIn("access-control-allow-origin", headers)
+            self.assertNotIn("vary", headers)
 
     def test_unknown_api_route(self):
         for path in ("/api", "/api/", "/api/commits/a/b/c", "/api/tree", "/api/objects"):

@@ -231,6 +231,117 @@ class PackedRepoTests(unittest.TestCase):
         real_added = helpers.run_git(self.repo, "rev-parse", f"{self.merge_tip}:src/graph.py").stdout.strip()
         self.assertEqual(added["new_hash"], real_added)
 
+    # -- cat-file / ref resolution on packed objects ------------------------
+
+    def test_packed_annotated_tag_cat_file_matches_git(self):
+        self.assertTrue((self.repo / ".git" / "packed-refs").is_file())
+        # v0.1.0 is an annotated tag whose ref and tag object are both packed.
+        for rev in ("v0.1.0", "refs/tags/v0.1.0", self.tag_object):
+            with self.subTest(rev=rev):
+                ours_type = helpers.run_cli(self.repo, "cat-file", "-t", rev).stdout.strip()
+                theirs_type = helpers.run_git(self.repo, "cat-file", "-t", rev).stdout.strip()
+                self.assertEqual(ours_type, "tag")
+                self.assertEqual(ours_type, theirs_type)
+                ours_pretty = helpers.run_cli(self.repo, "cat-file", "-p", rev).stdout
+                theirs_pretty = helpers.run_git(self.repo, "cat-file", "-p", rev).stdout
+                self.assertEqual(ours_pretty, theirs_pretty)
+                self.assertTrue(theirs_pretty.startswith("object "))
+                self.assertIn("release 0.1.0", theirs_pretty)
+                ours_size = helpers.run_cli(self.repo, "cat-file", "-s", rev).stdout.strip()
+                theirs_size = helpers.run_git(self.repo, "cat-file", "-s", rev).stdout.strip()
+                self.assertEqual(ours_size, theirs_size)
+                self.assertEqual(int(ours_size), len(theirs_pretty.encode("utf-8")))
+        # A short object-id prefix still addresses the tag object itself.
+        self.assertEqual(
+            helpers.run_cli(self.repo, "cat-file", "-t", self.tag_object[:10]).stdout.strip(),
+            "tag",
+        )
+
+    def test_resolve_ref_object_and_commit_on_packed_refs(self):
+        refs = self.repository.refs
+        # resolve_ref_object stops at the direct ref target (no tag peeling).
+        self.assertEqual(refs.resolve_ref_object("HEAD"), self.merge_tip)
+        self.assertEqual(refs.resolve_ref_object("main"), self.merge_tip)
+        self.assertEqual(refs.resolve_ref_object("feature"), self.feature_tip)
+        self.assertEqual(refs.resolve_ref_object("refs/heads/main"), self.merge_tip)
+        self.assertEqual(refs.resolve_ref_object("v0.1.0"), self.tag_object)
+        self.assertEqual(refs.resolve_ref_object("refs/tags/v0.1.0"), self.tag_object)
+        self.assertEqual(refs.resolve_ref_object(self.tag_object), self.tag_object)
+        self.assertEqual(refs.resolve_ref_object(self.tag_object[:10]), self.tag_object)
+        # resolve_commit (used by log/diff/checkout/web) still peels to a commit.
+        self.assertEqual(refs.resolve_commit("v0.1.0"), self.merge_tip)
+        self.assertEqual(refs.resolve_commit("refs/tags/v0.1.0"), self.merge_tip)
+        self.assertEqual(refs.resolve_commit(self.tag_object), self.merge_tip)
+        self.assertEqual(refs.resolve_commit("HEAD"), self.merge_tip)
+        self.assertEqual(self.repository.commit_detail("v0.1.0")["hash"], self.merge_tip)
+
+    def test_cat_file_lightweight_and_nested_tags_match_git(self):
+        with tempfile.TemporaryDirectory(prefix="mygit-tags-") as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            helpers.run_git(repo, "init", "-b", "main")
+            helpers.write_text(repo / "a.txt", "alpha\n")
+            helpers.run_git(repo, "add", ".")
+            helpers.run_git(repo, "commit", "-m", "initial", extra_env=helpers.commit_date(15))
+            commit = helpers.run_git(repo, "rev-parse", "HEAD").stdout.strip()
+            helpers.run_git(repo, "tag", "light")
+            helpers.run_git(repo, "tag", "-a", "inner", "-m", "inner release")
+            helpers.run_git(repo, "tag", "-a", "outer", "-m", "outer release", "inner")
+            inner_object = helpers.run_git(repo, "rev-parse", "inner").stdout.strip()
+            outer_object = helpers.run_git(repo, "rev-parse", "outer").stdout.strip()
+            # Pack both objects and refs before reading them through mygit.
+            helpers.run_git(repo, "gc", "--prune=now", "--aggressive")
+            self.assertIn("refs/tags/outer", (repo / ".git" / "packed-refs").read_text(encoding="utf-8"))
+
+            cases = (
+                ("light", commit, "commit"),
+                ("refs/tags/light", commit, "commit"),
+                ("inner", inner_object, "tag"),
+                ("refs/tags/inner", inner_object, "tag"),
+                ("outer", outer_object, "tag"),
+                ("refs/tags/outer", outer_object, "tag"),
+            )
+            for rev, expected_object, expected_type in cases:
+                with self.subTest(rev=rev):
+                    ours_type = helpers.run_cli(repo, "cat-file", "-t", rev).stdout.strip()
+                    self.assertEqual(ours_type, expected_type)
+                    self.assertEqual(
+                        ours_type,
+                        helpers.run_git(repo, "cat-file", "-t", rev).stdout.strip(),
+                    )
+                    ours_pretty = helpers.run_cli(repo, "cat-file", "-p", rev).stdout
+                    theirs_pretty = helpers.run_git(repo, "cat-file", "-p", rev).stdout
+                    self.assertEqual(ours_pretty, theirs_pretty)
+                    ours_size = helpers.run_cli(repo, "cat-file", "-s", rev).stdout.strip()
+                    self.assertEqual(
+                        ours_size,
+                        helpers.run_git(repo, "cat-file", "-s", rev).stdout.strip(),
+                    )
+                    self.assertEqual(int(ours_size), len(theirs_pretty.encode("utf-8")))
+                    # The direct object id resolves to the same object and type.
+                    self.assertEqual(
+                        helpers.run_cli(repo, "cat-file", "-t", expected_object).stdout.strip(),
+                        expected_type,
+                    )
+                    self.assertEqual(
+                        helpers.run_cli(repo, "cat-file", "-t", expected_object[:10]).stdout.strip(),
+                        expected_type,
+                    )
+
+            outer_raw = helpers.run_cli(repo, "cat-file", "-p", "outer").stdout
+            self.assertIn(f"object {inner_object}\n", outer_raw)
+            self.assertIn("type tag\n", outer_raw)
+            self.assertIn("outer release", outer_raw)
+
+            # Peeling still lands on the commit for log/diff/API callers.
+            repository = Repository.open(repo, search_parents=False)
+            self.assertEqual(repository.refs.resolve_ref_object("outer"), outer_object)
+            self.assertEqual(repository.refs.resolve_ref_object("light"), commit)
+            self.assertEqual(repository.refs.resolve_commit("outer"), commit)
+            self.assertEqual(repository.refs.resolve_commit("light"), commit)
+            self.assertEqual(repository.commit_detail("outer")["hash"], commit)
+            self.assertIn("initial", helpers.run_cli(repo, "log", "--oneline").stdout)
+
     # -- worktree / bare ---------------------------------------------------
 
     def test_linked_worktree_gitdir_file(self):

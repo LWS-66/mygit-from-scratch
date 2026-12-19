@@ -144,8 +144,12 @@ def http_json(
     return status, response_headers, payload
 
 
-def start_server(repo, frontend_dir: str | Path | None = None):
-    """Start a test server on an ephemeral port; returns (server, port)."""
+def start_server(repo, frontend_dir: str | Path | None = None, *, allow_origins=None):
+    """Start a test server on an ephemeral port; returns (server, port).
+
+    ``allow_origins`` is forwarded to :func:`mygit.web.create_server`.  When it
+    is omitted the server falls back to ``MYGIT_CORS_ORIGINS`` (or no CORS).
+    """
     from mygit.web import create_server
 
     server = create_server(
@@ -154,6 +158,7 @@ def start_server(repo, frontend_dir: str | Path | None = None):
         port=0,
         frontend_dir=frontend_dir,
         quiet=True,
+        allow_origins=allow_origins,
     )
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)

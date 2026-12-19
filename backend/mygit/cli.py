@@ -58,13 +58,22 @@ def _cmd_cat_file(args: argparse.Namespace) -> int:
     repo = Repository.discover()
     target = args.object.strip()
     if is_hex(target) and 4 <= len(target) <= 40:
+        # Full hashes and >=4-char prefixes always address objects directly.
         sha = repo.store.resolve_prefix(target)
-    else:
-        # Convenience: accept HEAD / branch / tag names as well as object ids.
+    elif is_hex(target):
+        # Too-short hex: keep the historical "refs first, then hash error"
+        # order so a branch named e.g. "abc" still resolves and bad prefixes
+        # report the object-hash error.
         try:
-            sha = repo.refs.resolve_commit(target)
+            sha = repo.refs.resolve_ref_object(target)
         except MyGitError:
             sha = repo.store.resolve_prefix(target)
+    else:
+        # Convenience: accept HEAD / branch / tag / refs/... names.  This
+        # returns the ref's direct target, so annotated tags show the tag
+        # object itself (matching `git cat-file`), while `log`/`diff`/`web`
+        # keep using resolve_commit() which peels to a commit.
+        sha = repo.refs.resolve_ref_object(target)
     obj_type, data = repo.store.read_object(sha)
     if args.mode == "type":
         print(obj_type)
@@ -266,6 +275,7 @@ def _cmd_web(args: argparse.Namespace) -> int:
         frontend_dir=args.frontend,
         open_browser=not args.no_open,
         quiet=args.quiet,
+        allow_origins=args.allow_origin,
     )
 
 
@@ -332,6 +342,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8765, help="监听端口（默认 8765）")
     p.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
     p.add_argument("--frontend", help="前端 dist 目录（默认 frontend/dist 或 MYGIT_FRONTEND_DIR）")
+    p.add_argument(
+        "--allow-origin",
+        dest="allow_origin",
+        action="append",
+        default=None,
+        metavar="ORIGIN",
+        help=(
+            "允许跨域读取的精确来源，可重复（默认不允许跨域；"
+            "未指定时可用环境变量 MYGIT_CORS_ORIGINS，逗号分隔）"
+        ),
+    )
     p.add_argument("--quiet", action="store_true", help="不打印请求日志")
     p.set_defaults(func=_cmd_web)
     return parser
