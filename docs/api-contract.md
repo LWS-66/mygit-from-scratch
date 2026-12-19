@@ -60,9 +60,12 @@
 
 错误：
 
-- 未知 rev → `404 not_found`；
-- 前缀 < 4 位或不是十六进制 → `400 invalid_request`；
-- 前缀命中多个对象 → `400 invalid_request`（message 说明 ambiguous）。
+- 未知 rev（不存在的 `HEAD`/分支/tag，或找不到的 hash）→ `404 not_found`（`message` 会带上输入的 rev）；
+- 形如 hash 前缀但长度 < 4 位 → `400 invalid_request`；
+- hash 前缀命中多个对象 → `400 invalid_request`（message 说明 ambiguous）；
+- 非十六进制字符串按"分支/tag 名"解析，找不到时同样是 `404 not_found`。
+
+> 注意：`{hash}` 路径参数（如 `/api/objects/{hash}`）只接受 4–40 位十六进制；格式非法返回 `400 invalid_request`（见 §4.7），未知对象返回 `404 not_found`。
 
 > 前端建议：列表/详情中始终用**完整 hash**做跳转与请求；`HEAD` / 分支名仅用于文件树入口和分支选择。
 
