@@ -222,6 +222,8 @@ def parse_tree(data: bytes) -> list[TreeEntry]:
             raise CorruptObject("malformed tree: truncated entry")
         mode = data[pos:space].decode("ascii", errors="replace")
         name = data[space + 1 : nul].decode("utf-8", errors="replace")
+        if not name or name in (".", "..") or "/" in name:
+            raise CorruptObject(f"malformed tree: invalid entry name {name!r}")
         sha = data[nul + 1 : nul + 21].hex()
         entries.append(TreeEntry(mode=mode, name=name, hash=sha))
         pos = nul + 21

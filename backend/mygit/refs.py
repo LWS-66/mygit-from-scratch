@@ -20,12 +20,19 @@ class HeadState:
 
 
 def validate_branch_name(name: str) -> str:
-    if not name:
+    if not isinstance(name, str) or not name:
         raise MyGitError("branch name must not be empty")
+    if name == "HEAD":
+        raise MyGitError("branch name must not be 'HEAD'")
     if name.startswith("-") or name.startswith("/") or name.endswith("/") or name.endswith("."):
         raise MyGitError(f"invalid branch name: {name}")
     bad_fragments = ("..", "~", "^", ":", "?", "*", "[", "\\", " ", "@{", "//")
-    if any(fragment in name for fragment in bad_fragments) or name.endswith(".lock"):
+    if any(fragment in name for fragment in bad_fragments):
+        raise MyGitError(f"invalid branch name: {name}")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in name):
+        raise MyGitError(f"invalid branch name: {name}")
+    parts = name.split("/")
+    if any(not part or part.startswith(".") or part.endswith(".lock") for part in parts):
         raise MyGitError(f"invalid branch name: {name}")
     return name
 

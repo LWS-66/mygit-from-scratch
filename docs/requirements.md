@@ -48,12 +48,12 @@ mygit/
 |---|---|
 | `mygit init [path]` | 初始化仓库（`.git/`），拒绝覆盖已有 `.git` |
 | `mygit hash-object [-w] <file>` | 计算 blob 哈希；`-w` 写入对象库 |
-| `mygit cat-file -t\|-p\|-s <object>` | 查看对象类型 / 内容 / 大小；支持 hash 前缀与 `HEAD`/分支/标签（annotated tag 返回 tag 对象本身） |
-| `mygit add <path>...` | 把文件加入暂存区（简化 index 即可）；`add .` / 目录 pathspec 同时暂存已删除的已跟踪文件 |
+| `mygit cat-file -t\|-p\|-s <object>` | 查看对象类型 / 内容 / 大小；支持 hash 前缀与 `HEAD`/分支/标签（annotated tag 返回 tag 对象本身）；blob 原始字节输出 |
+| `mygit add <path>...` | 把文件加入暂存区（简化 index 即可）；缺少专用 index 时从 HEAD tree 建立基准；`add .` / 目录 pathspec 同时暂存已删除的已跟踪文件 |
 | `mygit status` | 显示工作区/暂存区/HEAD 的差异 |
 | `mygit commit -m <msg>` | 用暂存区生成 tree + commit，更新当前分支 |
 | `mygit log [--oneline] [--graph]` | 沿 parent 输出提交历史 |
-| `mygit branch [name]` / `mygit checkout [-b] <name\|hash>` | 分支与切换；存在 staged/unstaged 修改时拒绝切换，不覆盖本地修改 |
+| `mygit branch [name]` / `mygit checkout [-b] <name\|hash>` | 分支与切换；存在 staged/unstaged 修改时拒绝切换，不覆盖本地修改；拒绝非法 tree/index 路径和逃逸工作区的符号链接父目录 |
 | `mygit diff [--staged] [<rev>]` | 工作区/暂存区/提交之间的差异（含 mode-only 与末尾换行变化） |
 | `mygit web [--repo PATH] [--host H] [--port P] [--no-open] [--allow-origin ORIGIN]...` | 启动可视化服务（只读）；默认不发送 CORS 头，`--allow-origin` 可配置精确来源白名单 |
 
@@ -62,7 +62,7 @@ mygit/
 - 对象：`blob` / `tree` / `commit`，SHA-1 内容寻址，`zlib` 压缩，存于 `.git/objects/xx/yyyy...`。
 - 引用：`.git/HEAD`、`.git/refs/heads/*`；读取时兼容 `packed-refs`、松散引用、detached HEAD。
 - `mygit` 仓库创建后：`git log`、`git cat-file -p`、`git fsck` 必须可用。
-- 暂存区允许自定义格式（如 `.git/index.mygit.json`），不要求真实 Git 读取。
+- 暂存区允许自定义格式（如 `.git/index.mygit.json`），不要求真实 Git 读取；该文件缺失时以 HEAD tree 为内存基准，但不读取真实 Git 已暂存的修改。HEAD 含 submodule/gitlink 时明确拒绝初始化，不生成不完整快照。
 - **只读浏览**真实 Git 仓库时，必须支持：
   - loose objects；
   - packfile（`.idx` v2 + `.pack`，含 OFS_DELTA / REF_DELTA）；

@@ -10,6 +10,7 @@ This module contains:
 from __future__ import annotations
 
 import heapq
+import ntpath
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -72,7 +73,49 @@ def _is_reserved_path(rel: str) -> bool:
     written into a tree, checked out or resolved as a user path.
     """
     parts = [part for part in rel.replace("\\", "/").split("/") if part not in ("", ".")]
+    if os.name == "nt":
+        return any(part.casefold() in (".git", "git~1", ".git~1") for part in parts)
     return ".git" in parts
+
+
+_WINDOWS_DEVICE_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{index}" for index in range(1, 10)),
+    *(f"LPT{index}" for index in range(1, 10)),
+}
+
+
+def _validate_checkout_path(rel: str, *, windows: bool | None = None) -> str:
+    """Validate an index/tree path before any worktree mutation.
+
+    Tree paths use ``/`` regardless of platform.  POSIX may legitimately store
+    names containing backslashes or drive-like text, so Windows-only rules are
+    applied only on Windows (or explicitly in tests).  The optional ``windows``
+    argument keeps those rules testable on every development platform.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if not isinstance(rel, str) or not rel or "\0" in rel:
+        raise MyGitError(f"refusing unsafe repository path {rel!r}")
+    if rel.startswith(("/", "\\")):
+        raise MyGitError(f"refusing unsafe repository path {rel!r}")
+    if windows and ntpath.splitdrive(rel)[0]:
+        raise MyGitError(f"refusing unsafe repository path {rel!r}")
+    for part in rel.split("/"):
+        if part in ("", ".", ".."):
+            raise MyGitError(f"refusing unsafe repository path {rel!r}")
+        if part == ".git" or (windows and part.casefold() in (".git", "git~1", ".git~1")):
+            raise MyGitError(f"refusing reserved path {rel!r}")
+        if not windows:
+            continue
+        if any(ord(char) < 0x20 or char in '<>:"/\\|?*' for char in part):
+            raise MyGitError(f"refusing unsafe repository path {rel!r}")
+        if part != part.rstrip(" ."):
+            raise MyGitError(f"refusing unsafe repository path {rel!r}")
+        device_name = part.rstrip(" .").split(".", 1)[0].upper()
+        if device_name in _WINDOWS_DEVICE_NAMES:
+            raise MyGitError(f"refusing unsafe repository path {rel!r}")
+    return rel
 
 
 @dataclass
@@ -130,7 +173,7 @@ class Repository:
         self.store = ObjectStore(self.common_dir / "objects")
         self.refs = RefStore(self.common_dir, self.git_dir, self.store)
         self._commit_cache: dict[str, CommitData] = {}
-        self._flat_cache: dict[str, dict[str, tuple[str, str]]] = {}
+        self._flat_cache: dict[tuple[str, bool], dict[str, tuple[str, str]]] = {}
 
     # ------------------------------------------------------------------
     # Discovery / initialization
@@ -225,7 +268,30 @@ class Repository:
         return self.worktree
 
     def load_index(self) -> Index:
-        return Index(self.git_dir).load()
+        index = Index(self.git_dir)
+        existed = index.path.is_file()
+        index.load()
+        if not existed:
+            # A real Git repository may not have mygit's private JSON index yet.
+            # Treat HEAD as the in-memory baseline instead of interpreting the
+            # missing file as an empty staging area.  The baseline is persisted
+            # only by a subsequent mutation, and an explicitly empty JSON index
+            # remains meaningful (for example, after staging deletion of all
+            # tracked files).  Real Git's binary index/staged changes are not
+            # read or inferred.
+            state = self.refs.head()
+            if state.commit:
+                tree = self.read_commit(state.commit).tree
+                entries = self.flat_tree(tree, include_gitlinks=True)
+                if any(mode == "160000" for mode, _sha in entries.values()):
+                    raise MyGitError(
+                        "cannot initialize the mygit index from HEAD because it contains "
+                        "submodule/gitlink entries; this operation is refused rather than "
+                        "silently dropping them"
+                    )
+                for path, (mode, sha) in entries.items():
+                    index.set_entry(path, mode, sha)
+        return index
 
     def read_commit(self, sha: str) -> CommitData:
         sha = sha.lower()
@@ -244,22 +310,29 @@ class Repository:
             raise CorruptObject(f"object '{sha}' is not a blob")
         return data
 
-    def flat_tree(self, tree_hash: str) -> dict[str, tuple[str, str]]:
-        """Flatten a tree into ``path -> (mode, blob_hash)`` (gitlinks skipped)."""
-        cached = self._flat_cache.get(tree_hash)
+    def flat_tree(self, tree_hash: str, *, include_gitlinks: bool = False) -> dict[str, tuple[str, str]]:
+        """Flatten a tree into ``path -> (mode, hash)``.
+
+        Gitlinks are skipped for the normal Web/diff view, but can be included
+        when checking whether an index baseline is complete.
+        """
+        cache_key = (tree_hash, include_gitlinks)
+        cached = self._flat_cache.get(cache_key)
         if cached is not None:
             return cached
         result: dict[str, tuple[str, str]] = {}
         for entry in parse_tree(self._read_tree_raw(tree_hash)):
             if entry.is_gitlink:
+                if include_gitlinks:
+                    result[entry.name] = (entry.display_mode, entry.hash)
                 continue
             if entry.is_tree:
-                sub = self.flat_tree(entry.hash)
+                sub = self.flat_tree(entry.hash, include_gitlinks=include_gitlinks)
                 for sub_path, value in sub.items():
                     result[f"{entry.name}/{sub_path}"] = value
             else:
                 result[entry.name] = (entry.display_mode, entry.hash)
-        self._flat_cache[tree_hash] = result
+        self._flat_cache[cache_key] = result
         return result
 
     def _read_tree_raw(self, tree_hash: str) -> bytes:
@@ -633,6 +706,7 @@ class Repository:
         for entry in index.sorted_entries():
             if _is_reserved_path(entry.path):
                 raise MyGitError(f"refusing to write reserved path '{entry.path}' to a tree")
+            _validate_checkout_path(entry.path)
             parts = entry.path.split("/")
             node = root
             for part in parts[:-1]:
@@ -695,7 +769,7 @@ class Repository:
             base = Path(dirpath)
             kept_dirs: list[str] = []
             for name in sorted(dirnames):
-                if name == ".git":
+                if _is_reserved_path(name):
                     continue
                 full = base / name
                 if full.is_symlink():
@@ -981,16 +1055,36 @@ class Repository:
                 pass
             raise MyGitError(f"cannot replace '{rel}' with a symbolic link: {exc}") from exc
 
+    def _checkout_absolute(self, rel: str) -> Path:
+        """Resolve a checkout target without allowing its parent to escape."""
+        worktree = self._require_worktree()
+        _validate_checkout_path(rel)
+        absolute = worktree / rel
+        try:
+            parent_real = absolute.parent.resolve(strict=False)
+        except OSError as exc:
+            raise MyGitError(f"cannot resolve checkout path '{rel}': {exc}") from exc
+        if parent_real != worktree and worktree not in parent_real.parents:
+            raise MyGitError(f"refusing checkout path outside the worktree: '{rel}'")
+        return absolute
+
+    @staticmethod
+    def _has_removed_ancestor(rel: str, removed_paths: set[str]) -> bool:
+        """Whether a current entry will be removed below this target path."""
+        return any(rel.startswith(f"{removed}/") for removed in removed_paths)
+
     def _write_worktree_file(self, rel: str, mode: str, sha: str) -> None:
         if _is_reserved_path(rel):
             raise MyGitError(f"refusing to write reserved path '{rel}'")
-        worktree = self._require_worktree()
-        absolute = worktree / rel
+        absolute = self._checkout_absolute(rel)
         data = self.read_blob(sha)
         if mode == "120000":
+            absolute.parent.mkdir(parents=True, exist_ok=True)
+            absolute = self._checkout_absolute(rel)
             self._write_symlink_file(rel, absolute, data)
             return
         absolute.parent.mkdir(parents=True, exist_ok=True)
+        absolute = self._checkout_absolute(rel)
         if absolute.exists() or absolute.is_symlink():
             if absolute.is_dir() and not absolute.is_symlink():
                 raise MyGitError(f"cannot overwrite directory '{rel}' with a file")
@@ -1013,7 +1107,7 @@ class Repository:
             current = current.parent
 
     def checkout(self, target: str, *, create: bool = False) -> dict:
-        worktree = self._require_worktree()
+        self._require_worktree()
         state = self.refs.head()
         if create:
             validate_branch_name(target)
@@ -1045,15 +1139,23 @@ class Repository:
 
         data = self.read_commit(commit_hash)
         target_flat = self.flat_tree(data.tree)
+        index = self.load_index()
+        current_index = {e.path: (e.mode, e.hash) for e in index.entries.values()}
+        removed_paths = set(current_index) - set(target_flat)
         for path in target_flat:
             if _is_reserved_path(path):
                 raise MyGitError(
                     f"refusing to check out reserved path '{path}' from commit "
                     f"{short_hash(commit_hash)}"
                 )
+            _validate_checkout_path(path)
+            # A symlink that is about to be removed may currently point outside
+            # the worktree.  If the target replaces it with a directory, checking
+            # against the pre-checkout filesystem would reject a valid switch.
+            # The actual writer re-runs containment after the removal phase.
+            if not self._has_removed_ancestor(path, removed_paths):
+                self._checkout_absolute(path)
 
-        index = self.load_index()
-        current_index = {e.path: (e.mode, e.hash) for e in index.entries.values()}
         # An index left polluted by an older mygit (or edited by hand) may
         # contain `.git`. A "clean" status would otherwise let the removal loop
         # below delete the worktree's `.git` file, breaking a linked worktree.
@@ -1063,6 +1165,7 @@ class Repository:
                     f"refusing to switch branches: index contains reserved path '{path}'; "
                     "remove it from the index first"
                 )
+            self._checkout_absolute(path)
 
         # v0.1 never carries local work across branches: refuse to switch while
         # anything is staged or modified. Every check (dirty state, untracked
@@ -1076,7 +1179,9 @@ class Repository:
 
         for path in target_flat:
             if path not in current_index:
-                absolute = worktree / path
+                if self._has_removed_ancestor(path, removed_paths):
+                    continue
+                absolute = self._checkout_absolute(path)
                 if absolute.exists() or absolute.is_symlink():
                     raise MyGitError(
                         f"untracked working tree file '{path}' would be overwritten by checkout"
@@ -1089,10 +1194,10 @@ class Repository:
         # Remove files tracked on the current side that do not exist on the
         # target side first, so a file can be replaced by a directory (or vice
         # versa) without tripping over the old working-tree layout.
-        for path in sorted(set(current_index) - set(target_flat)):
+        for path in sorted(removed_paths):
             if _is_reserved_path(path):
                 raise MyGitError(f"refusing to remove reserved path '{path}'")
-            absolute = worktree / path
+            absolute = self._checkout_absolute(path)
             if absolute.exists() or absolute.is_symlink():
                 try:
                     absolute.unlink()

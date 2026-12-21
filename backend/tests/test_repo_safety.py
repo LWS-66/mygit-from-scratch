@@ -597,8 +597,11 @@ class LinkedWorktreeTests(unittest.TestCase):
         wt_repo = Repository.open(self.worktree)
         initial = wt_repo.status()
         self.assertNotIn(".git", initial["untracked"])
-        self.assertIn("a.txt", initial["untracked"])
+        # With no private JSON index yet, HEAD supplies the tracked baseline.
+        self.assertNotIn("a.txt", initial["untracked"])
         self.assertIn("b.txt", initial["untracked"])
+        self.assertEqual(initial["staged"], [])
+        self.assertEqual(initial["unstaged"], [])
 
         added = helpers.run_cli(self.worktree, "add", ".")
         self.assertEqual(added.returncode, 0, added.stderr)

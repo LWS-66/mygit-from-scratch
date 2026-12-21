@@ -91,8 +91,6 @@ def _cmd_cat_file(args: argparse.Namespace) -> int:
         sys.stdout.buffer.write("".join(lines).encode("utf-8"))
     else:
         sys.stdout.buffer.write(data)
-        if data and not data.endswith(b"\n"):
-            sys.stdout.buffer.write(b"\n")
     sys.stdout.buffer.flush()
     return 0
 

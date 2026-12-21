@@ -139,6 +139,7 @@ tree 对象的每一项是：
 
 - 暂存区保存在 `.git/index.mygit.json`（`{path, mode, hash}` 列表）；
 - `add`/`status`/`commit`/`diff` 都由 `mygit` 自己读写它；
+- 已有 Git 仓库缺少该文件时，从 HEAD tree 建立**内存基准**；首次 `add`/`commit`/`checkout` 不会把“文件不存在”误解成空暂存区。基准只在后续写操作时保存；显式存在的空 JSON index 仍表示空暂存区。HEAD 含 submodule/gitlink 时明确拒绝初始化，不静默丢弃引用。真实 Git 的二进制 index 和其中已暂存的修改不会被读取；
 - **不承诺** `git status` 能读懂 `mygit` 的暂存区；但 commit、tree、refs 完全兼容，真实 Git 的只读命令（`log`、`cat-file`、`show`、`diff`、`fsck`）都可以用；
 - 未来若要对齐 DIRC，只需替换 `backend/mygit/index.py`，上层命令不变。
 
@@ -232,6 +233,15 @@ mygit web（Python 标准库 ThreadingHTTPServer，只读）
 - **提交图**：改为“每个父子关系一条直接边”，跨多行竖线/斜线汇入目标节点（覆盖分叉汇聚、merge、截断）。
 - **Web 前端**：消除提交图 `<li>` 嵌套警告；`?branch=<tag|hash>` 时“浏览文件树”指向目标 commit 而非 `HEAD` 分支。
 
+### main 分支后续加固
+
+- **index 初始化**：专用 JSON index 缺失时从 HEAD tree 建立内存基准，覆盖 `add`/`status`/`commit`/`checkout`/`diff`；首次提交不会误写空 tree，首次 `add` 不会漏掉其他 HEAD 文件，显式删除全部文件仍可使用。
+- **gitlink 保护**：HEAD 含 submodule/gitlink 且专用 index 缺失时，`add`/`status`/`commit`/`checkout`/`diff` 明确拒绝，不生成丢失 gitlink 的不完整快照；v0.1 仍不宣称支持 submodule。
+- **checkout 路径**：tree 解析拒绝空名称、`.`、`..` 和内嵌 `/`；tree 与旧 index 在任何删除/写入前统一校验。Windows 下覆盖 `.git` 大小写、NTFS `GIT~1` 短名称别名、盘符/UNC、ADS/保留字符、保留设备名、末尾点/空格与反斜杠；父目录 realpath 必须留在 worktree 内，阻止符号链接父目录逃逸。预检会考虑即将删除的旧 symlink，允许安全地替换为同名目录；实际写入前重新执行 containment。中途 I/O 失败的完整事务回滚仍留作后续工作。
+- **cat-file 字节保真**：`-p` 直接写 blob 原始字节，不再为缺少末尾换行的内容额外补 `\n`，并按二进制 stdout 与真实 Git 对照。
+- **分支名**：补齐 `HEAD`、控制字符、以点开头的路径段和各路径段 `.lock` 等 `git check-ref-format` 规则，同时保留 `@`、中文、嵌套分支等合法名称。
+- **回归测试**：新增 `backend/tests/test_hardening_regressions.py`；linked worktree 测试同步验证缺失 index 时 HEAD 文件已处于跟踪状态。
+
 ## 9. 代码地图
 
 ```text
@@ -245,7 +255,7 @@ backend/
     repo.py      # 仓库发现、图/详情/树/对象数据层、add/status/commit/branch/checkout/diff
     web.py       # HTTP 服务、API 路由、静态资源/SPA、可选 CORS 白名单、错误格式
     cli.py       # argparse CLI 与输出格式
-  tests/         # 144 个 unittest（对象/CLI/Web/packfile/worktree/bare/安全与回归）
+  tests/         # 159 个 unittest（对象/CLI/Web/packfile/worktree/bare/安全与回归）
 frontend/        # Vite + React + TypeScript 可视化（见 frontend/README.md）
 docs/            # 需求、API 契约、mock、本文件、logo
 ```
