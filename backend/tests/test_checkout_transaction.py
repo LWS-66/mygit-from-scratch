@@ -21,6 +21,11 @@ from mygit.refs import RefStore
 from mygit.repo import Repository
 
 
+def _same_path(left, right) -> bool:
+    """Compare paths through the same alias expansion checkout uses."""
+    return Path(left).resolve() == Path(right).resolve()
+
+
 class CheckoutTransactionTests(unittest.TestCase):
     ENV = {
         "GIT_AUTHOR_NAME": "kirito",
@@ -99,7 +104,7 @@ class CheckoutTransactionTests(unittest.TestCase):
         failed = {"value": False}
 
         def flaky_write(path, data):
-            if path == self.root / "dir" / "b.txt" and not failed["value"]:
+            if _same_path(path, self.root / "dir" / "b.txt") and not failed["value"]:
                 failed["value"] = True
                 raise OSError("simulated disk full during checkout write")
             return original(path, data)
@@ -118,7 +123,7 @@ class CheckoutTransactionTests(unittest.TestCase):
         failed = {"value": False}
 
         def flaky_unlink(path, *args, **kwargs):
-            if path == self.root / "main-only.txt" and not failed["value"]:
+            if _same_path(path, self.root / "main-only.txt") and not failed["value"]:
                 failed["value"] = True
                 raise OSError("simulated removal failure")
             return original_unlink(path, *args, **kwargs)
@@ -196,7 +201,7 @@ class CheckoutTransactionTests(unittest.TestCase):
             raise OSError("simulated failure after HEAD bytes were replaced")
 
         def fail_head_restore(source, destination, *args, **kwargs):
-            if Path(destination) == self.repo.git_dir / "HEAD" and Path(source).parent.name == "metadata":
+            if _same_path(destination, self.repo.git_dir / "HEAD") and Path(source).parent.name == "metadata":
                 raise OSError("simulated failure restoring HEAD")
             return original_copy2(source, destination, *args, **kwargs)
 
@@ -227,7 +232,7 @@ class CheckoutTransactionTests(unittest.TestCase):
         failed = {"value": False}
 
         def flaky_write(path, data):
-            if path == self.root / "dir" / "b.txt" and not failed["value"]:
+            if _same_path(path, self.root / "dir" / "b.txt") and not failed["value"]:
                 failed["value"] = True
                 raise OSError("simulated write failure after symlink removal")
             return original(path, data)
@@ -257,7 +262,7 @@ class CheckoutTransactionTests(unittest.TestCase):
         failed = {"value": False}
 
         def flaky_write(path, data):
-            if path == self.root / "dir" / "b.txt" and not failed["value"]:
+            if _same_path(path, self.root / "dir" / "b.txt") and not failed["value"]:
                 failed["value"] = True
                 raise OSError("simulated write failure after protected directory removal")
             return original(path, data)
