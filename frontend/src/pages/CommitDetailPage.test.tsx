@@ -70,7 +70,9 @@ describe("提交详情页 /commit/:hash", () => {
     // 文件列表
     const readme = await screen.findByTestId("file-row-README.md");
     const internals = screen.getByTestId("file-row-docs/internals.md");
-    expect(readme).toHaveAttribute("aria-pressed", "true");
+    // Rows render before the effect that selects the first file has committed;
+    // on slower CI runners wait for that state instead of asserting immediately.
+    await waitFor(() => expect(readme).toHaveAttribute("aria-pressed", "true"));
     expect(internals).toHaveAttribute("aria-pressed", "false");
     expect(readme).toHaveTextContent("修改");
     expect(readme).toHaveTextContent("+3");
