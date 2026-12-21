@@ -184,7 +184,7 @@ mygit/
 │  │  ├─ repo.py       # 仓库发现、图/详情/树/对象数据层、add/status/commit/branch/checkout/diff
 │  │  ├─ web.py        # HTTP 服务、API 路由、静态资源/SPA 回退、可选 CORS 白名单、错误格式
 │  │  └─ cli.py        # argparse CLI 与输出格式
-│  └─ tests/           # 159 个 unittest：对象/CLI/Web/packfile/worktree/bare/安全与回归
+│  └─ tests/           # 160 个 unittest：对象/CLI/Web/packfile/worktree/bare/安全与回归
 ├─ frontend/           # Vite + React + TypeScript 可视化（129 个 Vitest 测试）
 │  ├─ src/lib/         # graph / diff / router / format 纯函数
 │  ├─ src/pages/       # CommitGraphPage / CommitDetailPage / TreePage
@@ -203,7 +203,7 @@ mygit/
 
 ## 测试与验收
 
-**后端 159 个测试**（`unittest`，零第三方依赖；Windows 本机 6 个条件跳过，见下）：
+**后端 160 个测试**（`unittest`，零第三方依赖；Windows 本机 6 个条件跳过，见下）：
 
 ```powershell
 cd backend

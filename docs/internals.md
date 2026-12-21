@@ -240,6 +240,7 @@ mygit web（Python 标准库 ThreadingHTTPServer，只读）
 - **checkout 路径**：tree 解析拒绝空名称、`.`、`..` 和内嵌 `/`；tree 与旧 index 在任何删除/写入前统一校验。Windows 下覆盖 `.git` 大小写、NTFS `GIT~1` 短名称别名、盘符/UNC、ADS/保留字符、保留设备名、末尾点/空格与反斜杠；父目录 realpath 必须留在 worktree 内，阻止符号链接父目录逃逸。预检会考虑即将删除的旧 symlink，允许安全地替换为同名目录；实际写入前重新执行 containment。中途 I/O 失败的完整事务回滚仍留作后续工作。
 - **cat-file 字节保真**：`-p` 直接写 blob 原始字节，不再为缺少末尾换行的内容额外补 `\n`，并按二进制 stdout 与真实 Git 对照。
 - **分支名**：补齐 `HEAD`、控制字符、以点开头的路径段和各路径段 `.lock` 等 `git check-ref-format` 规则，同时保留 `@`、中文、嵌套分支等合法名称。
+- **工作目录别名**：`add` 解析相对 pathspec 前先规范化当前工作目录，兼容 Windows 短路径与 CI runner 的目录别名；最终路径组件仍不解引用，添加符号链接时不会误暂存目标内容。
 - **回归测试**：新增 `backend/tests/test_hardening_regressions.py`；linked worktree 测试同步验证缺失 index 时 HEAD 文件已处于跟踪状态。
 
 ## 9. 代码地图
@@ -255,7 +256,7 @@ backend/
     repo.py      # 仓库发现、图/详情/树/对象数据层、add/status/commit/branch/checkout/diff
     web.py       # HTTP 服务、API 路由、静态资源/SPA、可选 CORS 白名单、错误格式
     cli.py       # argparse CLI 与输出格式
-  tests/         # 159 个 unittest（对象/CLI/Web/packfile/worktree/bare/安全与回归）
+  tests/         # 160 个 unittest（对象/CLI/Web/packfile/worktree/bare/安全与回归）
 frontend/        # Vite + React + TypeScript 可视化（见 frontend/README.md）
 docs/            # 需求、API 契约、mock、本文件、logo
 ```

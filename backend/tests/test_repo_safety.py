@@ -860,6 +860,21 @@ class WorktreePathResolutionTests(RepoTestCase):
                     self.repo._resolve_worktree_path(raw)
                 self.assertIn("outside", str(ctx.exception))
 
+    def test_resolve_accepts_working_directory_alias_for_root_and_children(self):
+        self.write("a.txt", "a\n")
+        alias = self.tmp_root / "cwd-short-alias"
+        original_resolve = Path.resolve
+
+        def fake_resolve(path_self, strict=False):
+            if path_self == alias:
+                return self.repo_root
+            return original_resolve(path_self, strict=strict)
+
+        with patch.object(Path, "resolve", fake_resolve), patch.object(Path, "cwd", return_value=alias):
+            self.assertEqual(self.repo._resolve_worktree_path("."), "")
+            self.assertEqual(self.repo._resolve_worktree_path("a.txt"), "a.txt")
+            self.assertEqual(self.repo._resolve_worktree_path("sub/../a.txt"), "a.txt")
+
     def test_resolve_does_not_follow_final_symlink_component(self):
         self.write("target.txt", "target\n")
         link = self.repo_root / "link"
@@ -1153,7 +1168,7 @@ class RealSymlinkTests(RepoTestCase):
 
     def make_links(self) -> dict[str, str]:
         self.write("target.txt", "target content\n")
-        (self.root / "dir-target").mkdir()
+        (self.root / "dir-target").mkdir(exist_ok=True)
         self.write("dir-target/inside.txt", "inside\n")
         (self.tmp_root / "outside.txt").write_text("outside content\n", encoding="utf-8")
         links = {

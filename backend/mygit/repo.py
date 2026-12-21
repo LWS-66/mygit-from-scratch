@@ -808,7 +808,11 @@ class Repository:
         worktree = self._require_worktree()
         candidate = Path(raw)
         if not candidate.is_absolute():
-            candidate = Path.cwd() / candidate
+            # Resolve the working directory first: CI runners and Windows
+            # short paths may spell it differently from self.worktree.  Only
+            # the parent is canonicalized here; the final component remains
+            # untouched so ``add link`` still stages the link itself.
+            candidate = Path.cwd().resolve(strict=False) / candidate
         normalized = Path(os.path.abspath(str(candidate)))
         if normalized == worktree:
             return ""
