@@ -68,6 +68,59 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+const API_TOKEN_META = "mygit-api-token";
+let sessionTokenPromise: Promise<string> | null = null;
+
+function readPageToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const meta = document.head.querySelector<HTMLMetaElement>(`meta[name="${API_TOKEN_META}"]`);
+  const token = meta?.content.trim();
+  return token ? token : null;
+}
+
+async function loadSessionToken(): Promise<string> {
+  if (sessionTokenPromise === null) {
+    sessionTokenPromise = (async () => {
+      let response: Response;
+      try {
+        response = await fetch("/api/session", {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          cache: "no-store",
+        });
+      } catch {
+        throw new ApiError(
+          "无法从 mygit web 获取会话令牌，请确认服务正在运行并由它提供当前页面。",
+          0,
+          "network_error",
+        );
+      }
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        body = null;
+      }
+      const token =
+        typeof body === "object" && body !== null && typeof (body as { token?: unknown }).token === "string"
+          ? (body as { token: string }).token
+          : null;
+      if (!response.ok || !token) {
+        throw new ApiError(
+          "无法从 mygit web 获取会话令牌，请刷新由 mygit web 提供的页面。",
+          response.status,
+          "invalid_response",
+        );
+      }
+      return token;
+    })().catch((error: unknown) => {
+      sessionTokenPromise = null;
+      throw error;
+    });
+  }
+  return sessionTokenPromise;
+}
+
 /**
  * Low-level GET against the mygit API.
  *
@@ -78,11 +131,13 @@ export interface RequestOptions {
  */
 export async function apiGet<T>(url: string, options: RequestOptions = {}): Promise<T> {
   const { signal } = options;
+  const token = readPageToken() ?? (await loadSessionToken());
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   let response: Response;
   try {
     response = await fetch(url, {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers: { Accept: "application/json", "X-Mygit-Token": token },
       signal,
     });
   } catch (err) {

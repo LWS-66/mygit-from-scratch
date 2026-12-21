@@ -866,7 +866,7 @@ class CorsPolicyTests(unittest.TestCase):
                 )
                 self.assertEqual(headers.get("vary"), "Origin")
                 self.assertEqual(headers.get("access-control-allow-methods"), "GET, OPTIONS")
-                self.assertEqual(headers.get("access-control-allow-headers"), "Content-Type")
+                self.assertEqual(headers.get("access-control-allow-headers"), "Content-Type, X-Mygit-Token")
                 self.assertEqual(headers.get("access-control-max-age"), "600")
                 self.assertEqual(headers.get("allow"), "GET, OPTIONS")
 
@@ -885,7 +885,7 @@ class CorsPolicyTests(unittest.TestCase):
         )
         self.assertEqual(headers.get("vary"), "Origin")
         self.assertEqual(headers.get("access-control-allow-methods"), "GET, OPTIONS")
-        self.assertEqual(headers.get("access-control-allow-headers"), "Content-Type")
+        self.assertEqual(headers.get("access-control-allow-headers"), "Content-Type, X-Mygit-Token")
         self.assertEqual(headers.get("access-control-max-age"), "600")
         self.assertNotIn("allow", headers)
 
@@ -948,7 +948,7 @@ class CorsPolicyTests(unittest.TestCase):
             )
             self.assertEqual(status, 204)
             self.assertEqual(headers.get("access-control-allow-methods"), "GET, OPTIONS")
-            self.assertEqual(headers.get("access-control-allow-headers"), "Content-Type")
+            self.assertEqual(headers.get("access-control-allow-headers"), "Content-Type, X-Mygit-Token")
             self.assertEqual(headers.get("access-control-max-age"), "600")
 
             for origin in (self.EVIL, "http://127.0.0.1:5173", "*"):

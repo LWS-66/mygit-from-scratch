@@ -7,7 +7,11 @@ The API contract lives in ``docs/api-contract.md``.
 from __future__ import annotations
 
 import json
+import hmac
+import ipaddress
 import os
+import secrets
+import socket
 import sys
 import threading
 import traceback
@@ -57,8 +61,57 @@ CONTENT_TYPES = {
 
 CORS_ENV_VAR = "MYGIT_CORS_ORIGINS"
 CORS_ALLOW_METHODS = "GET, OPTIONS"
-CORS_ALLOW_HEADERS = "Content-Type"
+CORS_ALLOW_HEADERS = "Content-Type, X-Mygit-Token"
 CORS_MAX_AGE = "600"
+API_TOKEN_HEADER = "X-Mygit-Token"
+_LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _normalize_hostname(raw: str) -> str:
+    value = raw.strip().strip("[]").rstrip(".").lower()
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return value
+
+
+def _allowed_hostnames(bind_host: str) -> frozenset[str]:
+    """Hostnames/IPs a browser may legitimately use for this bound server."""
+    names = set(_LOOPBACK_HOSTNAMES)
+    normalized = _normalize_hostname(bind_host)
+    if normalized not in ("", "0.0.0.0", "::"):
+        names.add(normalized)
+    try:
+        local_hostname = socket.gethostname()
+        if local_hostname:
+            names.add(_normalize_hostname(local_hostname))
+        for info in socket.getaddrinfo(local_hostname, None):
+            address = info[4][0]
+            if isinstance(address, str):
+                names.add(_normalize_hostname(address))
+    except OSError:
+        pass
+    return frozenset(names)
+
+
+def _host_header_allowed(server: MyGitHTTPServer, raw_host: str | None) -> bool:
+    """Strict Host check: exact local hostname/IP and the bound port."""
+    if not raw_host or any(ord(char) <= 0x20 or ord(char) == 0x7F for char in raw_host):
+        return False
+    if any(char in raw_host for char in "@\\/?#"):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(f"//{raw_host}")
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return False
+    if not hostname or parsed.username is not None or parsed.password is not None:
+        return False
+    actual_port = server.server_address[1]
+    if (port if port is not None else 80) != actual_port:
+        return False
+    return _normalize_hostname(hostname) in server.allowed_hostnames
 
 
 def _normalize_cors_origins(origins: Iterable[str]) -> tuple[str, ...]:
@@ -128,6 +181,8 @@ class MyGitHTTPServer(ThreadingHTTPServer):
         # Exact allowlist; empty means "same-origin only" (no CORS headers).
         self.allow_origins = resolve_cors_origins(allow_origins)
         super().__init__(server_address, MyGitRequestHandler)
+        self.api_token = secrets.token_urlsafe(32)
+        self.allowed_hostnames = _allowed_hostnames(str(server_address[0]))
 
 
 class MyGitRequestHandler(BaseHTTPRequestHandler):
@@ -152,6 +207,8 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
         allowlist.  Preflight ``OPTIONS`` responses additionally advertise the
         allowed methods/headers and a max-age.
         """
+        if not self._host_is_allowed():
+            return []
         origin = self.headers.get("Origin") if self.headers is not None else None
         allowed = getattr(self.server, "allow_origins", ())
         if not origin or origin not in allowed:
@@ -211,9 +268,28 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
             error["detail"] = detail
         self._send_json(status, {"error": error})
 
+    def _host_is_allowed(self) -> bool:
+        raw_host = self.headers.get("Host") if self.headers is not None else None
+        return _host_header_allowed(self.server, raw_host)
+
+    def _reject_invalid_host(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path == "/api" or parsed.path.startswith("/api/"):
+            self._send_api_error(HTTPStatus.FORBIDDEN, "forbidden", "Host header is not allowed")
+        else:
+            self._send_text(HTTPStatus.FORBIDDEN, "Forbidden Host header")
+
+    def _guard_host(self) -> bool:
+        if self._host_is_allowed():
+            return True
+        self._reject_invalid_host()
+        return False
+
     # -- HTTP methods ------------------------------------------------------
 
     def do_OPTIONS(self) -> None:  # noqa: N802
+        if not self._guard_host():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         is_api = parsed.path == "/api" or parsed.path.startswith("/api/")
         self.send_response(HTTPStatus.NO_CONTENT)
@@ -227,6 +303,8 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._guard_host():
+            return
         try:
             parsed = urllib.parse.urlsplit(self.path)
             if parsed.path == "/api" or parsed.path.startswith("/api/"):
@@ -243,6 +321,8 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
                 pass
 
     def _method_not_allowed(self) -> None:
+        if not self._guard_host():
+            return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api" or parsed.path.startswith("/api/"):
             # CORS headers (if any) are appended centrally by _send_bytes.
@@ -284,6 +364,17 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
     def _handle_api(self, parsed: urllib.parse.SplitResult) -> None:
         segments = [urllib.parse.unquote(part) for part in parsed.path.split("/") if part]
         query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        if segments == ["api", "session"]:
+            self._send_json(HTTPStatus.OK, {"token": self.server.api_token})
+            return
+        supplied = self.headers.get(API_TOKEN_HEADER, "")
+        if not hmac.compare_digest(supplied, self.server.api_token):
+            self._send_api_error(
+                HTTPStatus.FORBIDDEN,
+                "forbidden",
+                "A valid X-Mygit-Token header is required; reload the page served by mygit web",
+            )
+            return
         repo: Repository = self.server.repository
         try:
             with self.server.repo_lock:
@@ -427,10 +518,24 @@ class MyGitRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_text(HTTPStatus.NOT_FOUND, "Not Found")
             return
+        frontend = getattr(self.server, "frontend_dir", None)
+        is_index = bool(frontend and path == (frontend.resolve() / "index.html"))
+        if is_index and not cacheable:
+            tag = (
+                f'<meta name="mygit-api-token" content="{self.server.api_token}">'
+            ).encode("utf-8")
+            marker = data.lower().find(b"</head>")
+            data = data[:marker] + tag + data[marker:] if marker >= 0 else tag + data
         content_type = CONTENT_TYPES.get(path.suffix.lower())
         if content_type is None:
             content_type = "application/octet-stream"
-        cache = "public, max-age=31536000, immutable" if cacheable else "no-cache"
+        cache = (
+            "public, max-age=31536000, immutable"
+            if cacheable
+            else "no-store"
+            if is_index
+            else "no-cache"
+        )
         self._send_bytes(HTTPStatus.OK, data, content_type, [("Cache-Control", cache)])
 
 

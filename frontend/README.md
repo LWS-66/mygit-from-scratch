@@ -26,7 +26,7 @@ python -m mygit web --repo D:\mygit --port 8765
 # 然后浏览器打开 http://127.0.0.1:8765/ （由后端托管 dist/ 并做 SPA 回退）
 ```
 
-- 开发模式（`npm run dev`）下 `/api` 由 Vite 代理到 `http://127.0.0.1:8765`（见 `vite.config.ts`）。
+- 开发模式（`npm run dev`）下 `/api` 由 Vite 代理到 `http://127.0.0.1:8765`，`changeOrigin: true` 让后端看到合法的后端 Host；页面没有服务端注入 meta 时，API 客户端先从同源 `/api/session` 取得当前进程 token。
 - 生产模式下前端由 `mygit web` 托管：访问 `http://127.0.0.1:8765/`，`/commit/<hash>`、`/tree/<rev>` 刷新直达由后端的 SPA 回退支持。
 
 ### npm 缓存
@@ -168,10 +168,11 @@ History API 路由（刷新直达可用，由后端 SPA 回退到 `index.html` �
 - 运行：`npm test`（= `vitest run`，jsdom 环境，`src/**/*.test.{ts,tsx}`）。
 - **测试时区固定**：`vite.config.ts` 在 Vitest 启动前设置 `TZ=Asia/Shanghai`，保证日期断言在 UTC CI runner 上也稳定；生产页面仍按浏览器本地时区格式化时间。
 - **不访问真实网络**：`src/test/setup.ts` 默认把 `fetch` 替换为抛错桩；每个测试用 `routeFetch()` / `installFetchMock()` 注入 mock。fixtures 位于 `src/test/fixtures.ts`，结构与 `docs/api-contract.md` 一致，不依赖 `docs/api-mock.json` 的具体文件名。
+- **API token**：测试 setup 安装固定 `mygit-api-token` meta；`installFetchMock` 只记录请求头、不校验真实 token。`client.test.ts` 覆盖页面 meta 请求头、开发页 `/api/session` 引导；生产 token 由 `mygit web` 每次启动随机生成。
 - `routeFetch` 匹配顺序：完整 URL（含 query）→ `path?query`（URL 的 query 必须包含 key 的所有参数，允许额外参数，如 `?branch=...&limit=50`）→ 精确 pathname → `~正则`；值可以是单个响应、响应数组（顺序消费，最后一个重复）或 `(url) => response`。
-- 覆盖范围（共 129 条；本机 `npm test` 全过，0 `validateDOMNesting` / 0 React 警告）：
+- 覆盖范围（共 131 条；本机 `npm test` 全过，0 `validateDOMNesting` / 0 React 警告）：
   - 纯函数：`graph.test.ts`（21 条，按直接父子边语义整体重写）、`diff.test.ts`（7 条）、`router.test.ts`（10 条）
-  - API 客户端：`client.test.ts`（9 条）
+  - API 客户端：`client.test.ts`（11 条，含 token 请求头与开发会话引导）
   - 页面：`CommitGraphPage.test.tsx`（18 条）、`CommitDetailPage.test.tsx`（16 条）、`TreePage.test.tsx`（15 条）
   - 组件：`DiffView.test.tsx`（13 条）、`common.test.tsx`（9 条）
   - 外壳/路由：`App.test.tsx`（11 条）

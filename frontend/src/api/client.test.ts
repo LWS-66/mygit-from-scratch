@@ -70,6 +70,36 @@ describe("API 请求 URL 与编码", () => {
     expect(mock.urls()[0]).toBe("/api/tree/HEAD?path=weird%23name%3Fx%3D1");
   });
 
+  it("每个 API 请求都携带页面注入的 X-Mygit-Token，但持久化 URL 仍只有相对 /api", async () => {
+    const mock = installFetchMock(() => ({ body: {} }));
+    await fetchRepo();
+    expect(mock.calls).toHaveLength(1);
+    expect((mock.calls[0].init?.headers as Record<string, string>)["X-Mygit-Token"]).toBe(
+      "test-api-token",
+    );
+    expect(mock.urls()).toEqual(["/api/repo"]);
+  });
+
+  it("Vite 开发页无注入 meta 时先向同源 /api/session 获取令牌", async () => {
+    const meta = document.head.querySelector('meta[name="mygit-api-token"]');
+    meta?.remove();
+    const mock = installFetchMock((url) => {
+      if (url === "/api/session") return { body: { token: "dev-session-token" } };
+      if (url === "/api/repo") return { body: makeRepo() };
+      return undefined;
+    });
+    try {
+      const repo = await fetchRepo();
+      expect(repo.name).toBe("mygit-from-scratch");
+      expect(mock.urls()).toEqual(["/api/session", "/api/repo"]);
+      expect((mock.calls[1].init?.headers as Record<string, string>)["X-Mygit-Token"]).toBe(
+        "dev-session-token",
+      );
+    } finally {
+      if (meta) document.head.appendChild(meta);
+    }
+  });
+
   it("limit 参数只接受数字并按 encodeURIComponent 输出；branch 省略时不带 branch", async () => {
     const mock = installFetchMock(() => ({ body: {} }));
     await fetchCommits({ limit: 50 });

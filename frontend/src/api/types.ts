@@ -169,7 +169,7 @@ export interface ObjectResponse {
 export interface HealthResponse {
   status: "ok";
   name: "mygit";
-  version: "0.1.1";
+  version: "0.1.2";
   api_version: 1;
 }
 
@@ -178,6 +178,7 @@ export type ErrorCode =
   | "not_a_git_repo"
   | "not_found"
   | "method_not_allowed"
+  | "forbidden"
   | "internal_error";
 
 export interface ErrorResponse {

@@ -14,6 +14,7 @@ from pathlib import Path
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_DIR.parent
+_SERVER_TOKENS: dict[int, str] = {}
 
 _GIT_CONFIG = Path(tempfile.gettempdir()) / "mygit-test-empty-gitconfig"
 if not _GIT_CONFIG.exists():
@@ -117,10 +118,18 @@ def http_request(
     *,
     method: str = "GET",
     headers: dict[str, str] | None = None,
+    auth: bool = True,
 ) -> tuple[int, dict[str, str], bytes]:
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     try:
-        conn.request(method, path, headers=headers or {})
+        request_headers = dict(headers or {})
+        if auth and path.startswith("/api") and not any(
+            key.lower() == "x-mygit-token" for key in request_headers
+        ):
+            token = _SERVER_TOKENS.get(port)
+            if token is not None:
+                request_headers["X-Mygit-Token"] = token
+        conn.request(method, path, headers=request_headers)
         response = conn.getresponse()
         body = response.read()
         headers_out = {key.lower(): value for key, value in response.getheaders()}
@@ -135,8 +144,11 @@ def http_json(
     *,
     method: str = "GET",
     headers: dict[str, str] | None = None,
+    auth: bool = True,
 ) -> tuple[int, dict[str, str], object]:
-    status, response_headers, body = http_request(port, path, method=method, headers=headers)
+    status, response_headers, body = http_request(
+        port, path, method=method, headers=headers, auth=auth
+    )
     try:
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -161,11 +173,13 @@ def start_server(repo, frontend_dir: str | Path | None = None, *, allow_origins=
         allow_origins=allow_origins,
     )
     port = server.server_address[1]
+    _SERVER_TOKENS[port] = server.api_token
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, port
 
 
 def stop_server(server) -> None:
+    _SERVER_TOKENS.pop(server.server_address[1], None)
     server.shutdown()
     server.server_close()
