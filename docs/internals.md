@@ -195,7 +195,9 @@ mygit web（Python 标准库 ThreadingHTTPServer，只读）
 
 ### 安全与边界
 
-- 只监听 `127.0.0.1`（可通过 `--host` 改）；无鉴权，适合本地使用；
+- 默认只监听 `127.0.0.1`（可通过 `--host` 改）；面向本机同源浏览，不替代公网多用户认证；
+- **Host 校验**：所有 HTML、静态资源、API 请求只接受绑定端口的本机主机名/IP。外域、错误端口、userinfo、控制字符和畸形 Host 返回 `403`；静态/API 403 均不带 CORS 头，阻止恶意域名 DNS rebinding 后按同源读取；
+- **每进程 API token**：`/api/session` 是唯一无需 token 的 API（仍需合法 Host）；其余 API `GET` 必须携带 `X-Mygit-Token`。`create_server` 每次生成新的随机 token；`mygit web` 在托管的 `index.html` 中注入 meta 并 `no-store`，Vite 开发页经 `changeOrigin` 代理从 `/api/session` 获取；带哈希的静态资源不包含 token；
 - 静态文件只允许读取 `frontend/dist` 内路径，拒绝 `..`、`%2e%2e`、反斜杠、NUL；
 - API 的 `path` 参数拒绝绝对路径与 `..`；
 - 只接受 GET/OPTIONS；其他方法返回 405 JSON（带 `Allow: GET, OPTIONS`）；
@@ -213,12 +215,12 @@ mygit web（Python 标准库 ThreadingHTTPServer，只读）
 | push / pull / fetch / remote / clone | ❌ | 本地工具，不联网 |
 | packfile **写入** | ❌ | 只读支持；mygit 写 loose objects |
 | 重命名检测 | ❌ | 表达为 deleted + added |
-| submodule（gitlink 160000） | ❌ | 读取时忽略 |
+| submodule（gitlink 160000） | ❌ | 普通读取时忽略；HEAD 含 gitlink 且专用 index 缺失时明确拒绝相关操作，不静默删除引用 |
 | `.gitignore` 规则 | ❌ | 不读取 `.gitignore`；`add` 会纳入除 `.git` 外的全部工作区文件（无忽略规则） |
 | 符号链接（mode `120000`） | ⚠️ | POSIX：显式 `add` 用链接本身路径 + `readlink` 目标字节写入 blob（不解引用）；checkout 可按 mode 创建链接。Windows 无 symlink 权限时 checkout 明确报错，不静默降级成普通文件 |
 | linked worktree 提交 | ⚠️ | 可读取与提交；`.git` 文件由保留路径守卫排除，不会被暂存/写入 tree；mygit 暂存区是每 worktree 独立的简化 JSON，与真实 `git status` 不互通 |
 | checkout 本地修改保护 | ⚠️ | v0.1 简化策略：staged/unstaged 任一非空即拒绝切换，不覆盖或丢弃未提交修改 |
-| Web API 跨域 | 🔒 | 默认不发送 CORS 头；仅显式精确来源白名单（`--allow-origin` / `MYGIT_CORS_ORIGINS`）可跨源读取 |
+| Web API 来源与跨域 | 🔒 | 所有请求校验 Host 与绑定端口；受保护 API 要求每进程随机 token；默认不发送 CORS 头，仅显式精确来源白名单（`--allow-origin` / `MYGIT_CORS_ORIGINS`）可跨源读取 |
 | 非 UTF-8 路径/内容 | ⚠️ | 路径以替换字符显示；内容按二进制兜底 |
 
 ### v0.1.1 加固与修复
@@ -233,15 +235,17 @@ mygit web（Python 标准库 ThreadingHTTPServer，只读）
 - **提交图**：改为“每个父子关系一条直接边”，跨多行竖线/斜线汇入目标节点（覆盖分叉汇聚、merge、截断）。
 - **Web 前端**：消除提交图 `<li>` 嵌套警告；`?branch=<tag|hash>` 时“浏览文件树”指向目标 commit 而非 `HEAD` 分支。
 
-### main 分支后续加固
+### v0.1.2 加固与修复
 
 - **index 初始化**：专用 JSON index 缺失时从 HEAD tree 建立内存基准，覆盖 `add`/`status`/`commit`/`checkout`/`diff`；首次提交不会误写空 tree，首次 `add` 不会漏掉其他 HEAD 文件，显式删除全部文件仍可使用。
 - **gitlink 保护**：HEAD 含 submodule/gitlink 且专用 index 缺失时，`add`/`status`/`commit`/`checkout`/`diff` 明确拒绝，不生成丢失 gitlink 的不完整快照；v0.1 仍不宣称支持 submodule。
-- **checkout 路径**：tree 解析拒绝空名称、`.`、`..` 和内嵌 `/`；tree 与旧 index 在任何删除/写入前统一校验。Windows 下覆盖 `.git` 大小写、NTFS `GIT~1` 短名称别名、盘符/UNC、ADS/保留字符、保留设备名、末尾点/空格与反斜杠；父目录 realpath 必须留在 worktree 内，阻止符号链接父目录逃逸。预检会考虑即将删除的旧 symlink，允许安全地替换为同名目录；实际写入前重新执行 containment。中途 I/O 失败的完整事务回滚仍留作后续工作。
+- **checkout 路径**：tree 解析拒绝空名称、`.`、`..` 和内嵌 `/`；tree 与旧 index 在任何删除/写入前统一校验。Windows 下覆盖 `.git` 大小写、NTFS `GIT~1` 短名称别名、盘符/UNC、ADS/保留字符、保留设备名、末尾点/空格与反斜杠；父目录 realpath 必须留在 worktree 内，阻止符号链接父目录逃逸。预检会考虑即将删除的旧 symlink，允许安全地替换为同名目录；实际写入前重新执行 containment。
+- **checkout 事务回滚**：首次磁盘变更前把当前已跟踪普通文件、文件/目录符号链接、目录结构及 POSIX mode/mtime、index 字节、HEAD 字节（及已有目标分支 ref）备份到 `.git/.mygit-checkout-backup-*/`，其中 `files/` 保存工作区原文件，`metadata/` 落盘保存 index/HEAD。删除、写入、index 保存、创建新分支或 HEAD 更新任一阶段失败时，删除本次目标文件、恢复原文件/链接/目录（目录权限与时间在子项恢复后写回）、index、HEAD 和新分支；成功或回滚成功后清理备份。若回滚自身失败，保留完整备份目录并在错误中给出实际路径，避免假称恢复成功。
 - **cat-file 字节保真**：`-p` 直接写 blob 原始字节，不再为缺少末尾换行的内容额外补 `\n`，并按二进制 stdout 与真实 Git 对照。
 - **分支名**：补齐 `HEAD`、控制字符、以点开头的路径段和各路径段 `.lock` 等 `git check-ref-format` 规则，同时保留 `@`、中文、嵌套分支等合法名称。
 - **工作目录别名**：`add` 解析相对 pathspec 前先规范化当前工作目录，兼容 Windows 短路径与 CI runner 的目录别名；最终路径组件仍不解引用，添加符号链接时不会误暂存目标内容。
-- **回归测试**：新增 `backend/tests/test_hardening_regressions.py`；linked worktree 测试同步验证缺失 index 时 HEAD 文件已处于跟踪状态。
+- **Web 防护**：Host 校验 + 每进程随机 token 防 DNS rebinding；前端从注入 meta（生产）或 `/api/session`（Vite 开发）读取 token 并发送 `X-Mygit-Token`；CORS 预检允许该请求头，但只有显式 `--allow-origin` 来源才回显 CORS。
+- **回归测试**：新增 `backend/tests/test_hardening_regressions.py`、`test_checkout_transaction.py`、`test_web_security.py`；linked worktree 测试同步验证缺失 index 时 HEAD 文件已处于跟踪状态。CI 在 Windows/Ubuntu、Python 3.10/3.12、Node 20/22 上运行；前端测试固定 `Asia/Shanghai` 时区并等待异步默认选中，避免依赖 runner 环境。
 
 ## 9. 代码地图
 
@@ -254,9 +258,9 @@ backend/
     index.py     # 简化暂存区（JSON）
     diff.py      # 文本判定、unified diff、增删统计、截断
     repo.py      # 仓库发现、图/详情/树/对象数据层、add/status/commit/branch/checkout/diff
-    web.py       # HTTP 服务、API 路由、静态资源/SPA、可选 CORS 白名单、错误格式
+    web.py       # HTTP 服务、Host/token 防护、API 路由、静态资源/SPA、可选 CORS、错误格式
     cli.py       # argparse CLI 与输出格式
-  tests/         # 160 个 unittest（对象/CLI/Web/packfile/worktree/bare/安全与回归）
+  tests/         # 175 个 unittest（对象/CLI/Web/packfile/worktree/bare/安全与回归）
 frontend/        # Vite + React + TypeScript 可视化（见 frontend/README.md）
 docs/            # 需求、API 契约、mock、本文件、logo
 ```

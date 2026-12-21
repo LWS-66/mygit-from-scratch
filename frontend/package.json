@@ -1,7 +1,7 @@
 {
   "name": "mygit-frontend",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "mygit Web visualization frontend: commit graph, commit detail + diff, and file tree browser.",
   "type": "module",
   "license": "MIT",

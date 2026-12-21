@@ -139,9 +139,9 @@ git fsck                   # 无输出、退出码 0
 | `mygit commit -m <msg> [--allow-empty]` | 生成 tree + commit，更新当前分支；支持多 `-m` |
 | `mygit log [--oneline] [--graph] [-n N]` | 提交历史；`--graph` 显示分叉/合并 |
 | `mygit branch [name]` | 列出分支 / 创建分支 |
-| `mygit checkout [-b] <target>` | 切换分支或 commit（detached HEAD）；`-b` 创建并切换；存在 staged/unstaged 修改时拒绝切换，不覆盖本地修改；拒绝非法 tree/index 路径与逃逸工作区的符号链接父目录 |
+| `mygit checkout [-b] <target>` | 切换分支或 commit（detached HEAD）；`-b` 创建并切换；存在 staged/unstaged 修改时拒绝切换；拒绝非法 tree/index 路径与逃逸的符号链接父目录；中途失败自动回滚工作区、index、HEAD 和新分支 |
 | `mygit diff [--staged] [<rev>]` | 工作区↔暂存区 / HEAD↔暂存区 / 指定提交↔工作区（含 mode-only 与末尾换行变化） |
-| `mygit web [--repo PATH] [--host H] [--port P] [--no-open] [--allow-origin ORIGIN]...` | 启动本地只读可视化服务；默认不发送 CORS 头，`--allow-origin` 配置精确来源白名单 |
+| `mygit web [--repo PATH] [--host H] [--port P] [--no-open] [--allow-origin ORIGIN]...` | 启动本地只读可视化服务；校验 Host 与每进程 API token；默认不发送 CORS 头，`--allow-origin` 配置精确来源白名单 |
 
 **git 互操作速查**
 
@@ -167,6 +167,7 @@ git fsck                   # 无输出、退出码 0
 - 顶栏可切换分支；支持浏览器前进/后退与**刷新直达**（后端 SPA 回退）；
 - 只读浏览、API 相对路径 `/api`、无外部网络请求；深色开发者工具风格，响应式布局。
 - **CORS 默认关闭**：默认不发送任何 CORS 头（同源页面与 Vite 代理都不需要）；仅当通过 `--allow-origin` / `MYGIT_CORS_ORIGINS` 配置精确来源白名单且请求 `Origin` 命中时，才回显该来源。`OPTIONS /api/*` 仍返回 204。
+- **Host 与 token 防 DNS rebinding**：所有请求只接受绑定端口的本机 Host；API 还要求当前进程随机生成的 `X-Mygit-Token`。`mygit web` 托管的 HTML 会注入一次性页面 token（`no-store`），Vite 开发页通过同源 `/api/session` 引导；重启服务后旧页面需刷新。它不是多用户登录系统，跨主机共享仍应放在有认证的反向代理之后。
 
 **架构**：`mygit web`（Python 标准库 `ThreadingHTTPServer`）托管 `frontend/dist` 并提供只读 JSON API；前端是 Vite + React + TypeScript 单页应用，提交图布局、diff 解析、路由均为纯函数并有单测。接口契约见 **[docs/api-contract.md](docs/api-contract.md)**（mock 数据在 [docs/api-mock.json](docs/api-mock.json)）。
 
@@ -182,10 +183,10 @@ mygit/
 │  │  ├─ index.py      # 简化暂存区（.git/index.mygit.json）
 │  │  ├─ diff.py       # 文本判定、unified diff、增删统计、截断
 │  │  ├─ repo.py       # 仓库发现、图/详情/树/对象数据层、add/status/commit/branch/checkout/diff
-│  │  ├─ web.py        # HTTP 服务、API 路由、静态资源/SPA 回退、可选 CORS 白名单、错误格式
+│  │  ├─ web.py        # HTTP 服务、Host/token 防护、API 路由、静态资源/SPA 回退、可选 CORS、错误格式
 │  │  └─ cli.py        # argparse CLI 与输出格式
-│  └─ tests/           # 160 个 unittest：对象/CLI/Web/packfile/worktree/bare/安全与回归
-├─ frontend/           # Vite + React + TypeScript 可视化（129 个 Vitest 测试）
+│  └─ tests/           # 175 个 unittest：对象/CLI/Web/packfile/worktree/bare/安全与回归
+├─ frontend/           # Vite + React + TypeScript 可视化（131 个 Vitest 测试）
 │  ├─ src/lib/         # graph / diff / router / format 纯函数
 │  ├─ src/pages/       # CommitGraphPage / CommitDetailPage / TreePage
 │  └─ src/api/         # 契约类型 + fetch 封装
@@ -203,16 +204,16 @@ mygit/
 
 ## 测试与验收
 
-**后端 160 个测试**（`unittest`，零第三方依赖；Windows 本机 6 个条件跳过，见下）：
+**后端 175 个测试**（`unittest`，零第三方依赖；Windows 本机 8 个条件跳过，见下）：
 
 ```powershell
 cd backend
 python -m unittest discover -s tests -v
 ```
 
-覆盖：对象哈希/编码与真实 `git` 对比、delta 还原、diff 统计与截断、mode-only 与末尾换行 diff、CLI 全流程（add/status/commit/log/branch/checkout/diff/detached/空提交/错误态）、真实 Git 互操作（`log`/`cat-file`/`fsck`/`show`/`diff`/`ls-tree`，含 mygit 构造 merge commit）、`cat-file` 对 annotated/轻量/嵌套 tag 的语义及 blob 原始字节输出（与真实 `git` 对照）、已有仓库缺失专用 index 时的 HEAD 基准与首次 add/commit/checkout、显式删除全部文件、分支名与 `git check-ref-format` 对照、`add .`/目录 pathspec 的删除暂存、checkout 未提交修改保护（staged/unstaged 失败快照）、恶意 tree/旧 index 路径与 Windows 保留路径防护、符号链接父目录 containment、linked worktree 中 `.git` 保留路径与 `git worktree add` 真实互操作、Web API 每个端点与错误格式、静态资源/SPA、CORS 默认关闭与精确白名单、OPTIONS/405、缺失 dist 的 503、空仓库、packed 真实仓库、annotated tag、linked worktree、bare 仓库、中文/空格路径、符号链接（POSIX 真实测试，Windows 无权限时条件跳过 + 平台报错路径测试）。
+覆盖：对象哈希/编码与真实 `git` 对比、delta 还原、diff 统计与截断、mode-only 与末尾换行 diff、CLI 全流程（add/status/commit/log/branch/checkout/diff/detached/空提交/错误态）、真实 Git 互操作（`log`/`cat-file`/`fsck`/`show`/`diff`/`ls-tree`，含 mygit 构造 merge commit）、`cat-file` 对 annotated/轻量/嵌套 tag 的语义及 blob 原始字节输出（与真实 `git` 对照）、已有仓库缺失专用 index 时的 HEAD 基准与首次 add/commit/checkout、显式删除全部文件、分支名与 `git check-ref-format` 对照、`add .`/目录 pathspec 的删除暂存、checkout 未提交修改保护（staged/unstaged 失败快照）、恶意 tree/旧 index 路径与 Windows 保留路径/`GIT~1`/ADS 防护、符号链接父目录 containment、checkout 故障注入回滚（删除/写入/index/HEAD/新分支失败与回滚不完整时保留备份）、linked worktree 中 `.git` 保留路径与 `git worktree add` 真实互操作、Web API 每个端点与错误格式、静态资源/SPA、CORS 默认关闭与精确白名单、Host/DNS rebinding 拒绝、随机 token 与 HTML meta 注入、OPTIONS/405、缺失 dist 的 503、空仓库、packed 真实仓库、annotated tag、linked worktree、bare 仓库、中文/空格路径、符号链接（POSIX 真实测试，Windows 无权限时条件跳过 + 平台报错路径测试）。
 
-**前端 129 个测试**（Vitest + Testing Library，全部 mock，不发真实网络请求）：
+**前端 131 个测试**（Vitest + Testing Library，全部 mock，不发真实网络请求）：
 
 ```powershell
 cd frontend
@@ -221,7 +222,7 @@ npm test
 npm run build
 ```
 
-覆盖：提交图直接父子边布局（线性/分叉汇聚/merge/复用泳道/截断悬空边，端点坐标与节点一致）、分支切换与编码、`?branch=<tag|hash>` 的文件树入口、提交详情默认选中/切换 diff、binary/空 patch/truncated/renamed、mode-only 与 `\ No newline at end of file` 展示、文件树导航/面包屑/中文空格路径、对象浏览、404/500/网络错误、空仓库、路由前进后退与可访问性、无 DOM 嵌套警告。
+覆盖：提交图直接父子边布局（线性/分叉汇聚/merge/复用泳道/截断悬空边，端点坐标与节点一致）、分支切换与编码、`?branch=<tag|hash>` 的文件树入口、提交详情默认选中/切换 diff、binary/空 patch/truncated/renamed、mode-only 与 `\ No newline at end of file` 展示、文件树导航/面包屑/中文空格路径、对象浏览、404/500/网络错误、空仓库、路由前进后退与可访问性、无 DOM 嵌套警告、页面 meta/开发 `/api/session` 令牌注入。
 
 前端测试固定 `Asia/Shanghai` 时区，避免 UTC CI runner 与本地日期断言不一致；应用运行时仍按浏览器本地时区显示。
 
@@ -233,7 +234,7 @@ powershell -ExecutionPolicy Bypass -File scripts\check.ps1
 
 GitHub Actions 会在 Windows / Ubuntu 上交叉验证 Python 3.10 / 3.12 与 Node 20 / 22；Ubuntu 任务会执行 Windows 本机条件跳过的真实 POSIX 符号链接测试。
 
-> 说明：本机为无 symlink 权限的 Windows，6 个条件跳过——3 个原有真实 POSIX 符号链接测试、2 个 checkout 符号链接父目录/目录替换测试与 1 个 POSIX `chmod` 可执行位测试；相应行为已由 mock、手工 index mode、Windows 路径规则参数化测试与真实 `os.symlink` 失败路径测试覆盖，**未在本机声称验证真实 symlink**（POSIX 环境可直接跑 `RealSymlinkTests` 与符号链接父目录回归）。v0.1.0 发布时已做浏览器（headless Chrome）集成验收；当前回归由上述全量自动化测试、真实 `git` 对照与真实 HTTP API 测试覆盖。
+> 说明：本机为无 symlink 权限的 Windows，8 个条件跳过——3 个原有真实 POSIX 符号链接测试、2 个 checkout 符号链接父目录/目录替换测试、1 个 checkout 回滚恢复目录型符号链接测试、1 个 POSIX `chmod` 可执行位测试与 1 个 POSIX 受限目录权限/mtime 回滚测试；相应行为已由 mock、手工 index mode、Windows 路径规则参数化测试与真实 `os.symlink` 失败路径测试覆盖，**未在本机声称验证全部 POSIX 元数据**（POSIX 环境可直接跑 `RealSymlinkTests` 与相关回归）。v0.1.0 发布时已做浏览器（headless Chrome）集成验收；当前回归由上述全量自动化测试、真实 `git` 对照与真实 HTTP API 测试覆盖。
 
 ## 设计取舍与限制
 
@@ -252,8 +253,8 @@ GitHub Actions 会在 Windows / Ubuntu 上交叉验证 Python 3.10 / 3.12 与 No
 | linked worktree | ⚠️ | 可读取与提交（`.git` 文件不会被暂存/写入 tree）；mygit 暂存区是每 worktree 独立的简化 JSON，不承诺与真实 `git status` 一致 |
 | 符号链接 | ⚠️ | POSIX 可读取/暂存（mode `120000`，存链接目标字节）；Windows 无 symlink 权限时 checkout 明确报错，不静默写成普通文件 |
 | checkout 未提交修改 | ⚠️ | v0.1 简化策略：staged/unstaged 任一非空即拒绝切换，不覆盖本地修改 |
-| checkout 路径安全 | 🔒 | 非法 tree/index 名称、Windows 保留路径与逃逸工作区的符号链接父目录在任何写入前拒绝；中途 I/O 失败的完整事务回滚仍未实现 |
-| Web API 跨域 | 🔒 | 默认不发送 CORS 头（仅同源/代理）；确需跨源时用 `--allow-origin` 配置精确白名单 |
+| checkout 路径与事务安全 | 🔒 | 非法 tree/index 名称、Windows 保留路径与逃逸 symlink 父目录在任何写入前拒绝；写入/删除/index/HEAD/新分支任一阶段失败会恢复原工作区和元数据；回滚本身失败时保留 `.git/.mygit-checkout-backup-*` 并明确报错 |
+| Web API 跨域与来源 | 🔒 | 默认不发送 CORS 头；Host 只允许绑定端口的本机地址，API 还要求每进程随机 token 防 DNS rebinding；`--allow-origin` 仅控制显式跨源读取白名单 |
 | 非 UTF-8 路径/内容 | ⚠️ | 路径替换字符显示；内容按二进制兜底 |
 
 更完整的兼容边界、packfile/delta 细节与后续路线见 [docs/internals.md](docs/internals.md)。

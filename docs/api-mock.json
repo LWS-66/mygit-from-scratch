@@ -1,9 +1,12 @@
 {
   "_comment": "mygit API v1 mock 数据。hash/日期/文件均为示意；结构与 docs/api-contract.md 一致。",
+  "session": {
+    "token": "example-only-session-token-not-a-real-secret"
+  },
   "health": {
     "status": "ok",
     "name": "mygit",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "api_version": 1
   },
   "repo": {

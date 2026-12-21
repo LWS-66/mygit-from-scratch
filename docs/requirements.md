@@ -75,7 +75,7 @@ mygit/
 
 - 默认监听 `127.0.0.1:8765`，可用 `--host` / `--port` 覆盖；`--repo` 默认当前目录。
 - 静态资源：托管 `frontend/dist`；非 `/api/*` GET 找不到静态文件时回退 `index.html`（SPA 路由）。
-- API：只读 GET JSON，详见 `docs/api-contract.md`。
+- API：只读 GET JSON，详见 `docs/api-contract.md`；所有请求校验本机 Host 与绑定端口，除 `/api/session` 引导端点外要求每进程随机 `X-Mygit-Token`。
 - CORS：默认不发送任何 CORS 头（同源页面与 Vite 代理不需要）；仅当通过 `--allow-origin` 或 `MYGIT_CORS_ORIGINS` 配置了精确来源白名单且请求 `Origin` 命中时，才回显该来源。
 - 启动失败（路径不是 Git 仓库、端口占用、frontend/dist 不存在）要有清晰报错。
 - 未执行 `npm run build` 时，`/` 给出可读提示（例如“请先构建前端：cd frontend && npm run build”），API 仍可用。
@@ -90,7 +90,7 @@ mygit/
 - 交付：`frontend/src/**`、`frontend/package.json`、`package-lock.json`、`vite.config.ts`、测试、`frontend/README.md`。
 - 脚本必须包含：`dev`、`build`、`test`（非 watch，退出码 0）、`typecheck`。
 - 产物：`frontend/dist/index.html` 及静态资源。
-- 开发代理：`npm run dev` 时 `/api` 代理到 `http://127.0.0.1:8765`。
+- 开发代理：`npm run dev` 时 `/api` 代理到 `http://127.0.0.1:8765` 并改写为合法后端 Host；无服务端注入 meta 时先从同源 `/api/session` 获取 token，再随所有 API 请求发送 `X-Mygit-Token`。
 - 可选 logo：`docs/assets/mygit-mark.svg`（可复制到 `frontend/public/` 或内联）。
 
 ### 4.2 页面与交互

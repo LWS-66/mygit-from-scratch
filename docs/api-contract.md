@@ -7,7 +7,9 @@
 
 - **服务**：`mygit web --repo <path>` 启动的本地只读 HTTP 服务，默认 `http://127.0.0.1:8765`。
 - **接口前缀**：`/api`。前端必须使用相对路径（如 `fetch('/api/repo')`），禁止写死 host/port。
-- **协议**：仅 `GET`（`OPTIONS` 用于 CORS 预检/能力探测）；无鉴权；只读，无写接口。
+- **协议**：仅 `GET`（`OPTIONS` 用于 CORS 预检/能力探测）；只读，无写接口。
+- **Host 校验**：HTML、静态资源和全部 API 请求都必须携带指向本服务绑定端口的本机 `Host`（如 `127.0.0.1:<port>`、`localhost:<port>`、`[::1]:<port>`）；异常、外域、错误端口或 userinfo 形式返回 `403`，用于阻止 DNS rebinding。
+- **会话令牌**：`GET /api/session` 无需令牌，只向通过 Host 校验的同源页面发放当前进程的随机 token。除 `/api/session` 外的所有 API `GET` 必须携带 `X-Mygit-Token: <token>`，缺失或错误返回 `403 forbidden`。`mygit web` 托管的 `index.html` 会注入 `<meta name="mygit-api-token">` 并 `no-store`；Vite 开发页通过同源 `/api/session` 引导获取。token 每次启动随机，不是多用户登录系统。
 - **数据格式**：`application/json; charset=utf-8`；UTF-8 文本。
 - **兼容原则**：
   - 下文字段为**必返字段**；服务端可追加新字段，前端必须忽略不认识的字段。
@@ -15,7 +17,7 @@
   - 所有 hash 为 40 位小写十六进制；`short` 固定为 hash 前 7 位。
   - 时间字段为带时区偏移的 ISO 8601 字符串，例如 `2026-12-19T14:30:00+08:00`；前端用 `new Date(value)` 解析。
   - 路径统一为仓库内相对 POSIX 路径（`/` 分隔），不带首尾斜杠；根目录为 `""`。路径可能包含中文、空格、`#`、`?` 等，**一律用 `encodeURIComponent` 编码**后放入 query 或 path。
-- **CORS**：默认**不发送任何 CORS 头**（同源页面与 Vite 开发代理都不需要 CORS）。仅当启动时通过 `--allow-origin ORIGIN`（可重复）或环境变量 `MYGIT_CORS_ORIGINS`（逗号分隔）配置了来源白名单，且请求 `Origin` 与白名单**精确匹配**（`*` 永远不是通配）时，才回显 `Access-Control-Allow-Origin: <origin>` 并附 `Vary: Origin`；`OPTIONS` 命中时另带 `Access-Control-Allow-Methods: GET, OPTIONS`、`Access-Control-Allow-Headers: Content-Type`、`Access-Control-Max-Age: 600`。未命中、无 `Origin` 或恶意来源不返回任何 CORS 头。策略对正常、错误与 405 响应一致；显式 `--allow-origin` 优先于环境变量。
+- **CORS**：默认**不发送任何 CORS 头**（同源页面与 Vite 开发代理都不需要 CORS）。仅当启动时通过 `--allow-origin ORIGIN`（可重复）或环境变量 `MYGIT_CORS_ORIGINS`（逗号分隔）配置了来源白名单，且请求 `Origin` 与白名单**精确匹配**（`*` 永远不是通配）时，才回显 `Access-Control-Allow-Origin: <origin>` 并附 `Vary: Origin`；`OPTIONS` 命中时另带 `Access-Control-Allow-Methods: GET, OPTIONS`、`Access-Control-Allow-Headers: Content-Type, X-Mygit-Token`、`Access-Control-Max-Age: 600`。未命中、无 `Origin` 或恶意来源不返回任何 CORS 头。策略对正常、错误与 405 响应一致；显式 `--allow-origin` 优先于环境变量。Host 不合法的响应不带 CORS 头。
 - **OPTIONS**：`OPTIONS /api` 与 `OPTIONS /api/*` 始终返回 `204` 且带 `Allow: GET, OPTIONS`（CORS 配置只影响是否附加上述 CORS 头）；非 `/api` 的 `OPTIONS` 也返回 `204`，但无 `Allow`。
 - **缓存**：API 响应带 `Cache-Control: no-store`。
 
@@ -39,6 +41,7 @@
 |---|---|---|
 | 400 | `invalid_request` | 缺参数、参数非法、`limit` 越界、hash 前缀过短或有歧义、`path` 含 `..`、`path` 指向文件却请求 tree |
 | 400 | `not_a_git_repo` | `--repo` 或当前目录不是 Git 仓库 |
+| 403 | `forbidden` | Host 不在本机允许列表，或受保护 API 缺失/携带错误的 `X-Mygit-Token` |
 | 404 | `not_found` | 未知 API 路由、未知 rev/branch/tag/对象、路径不存在、文件中不存在该变更 |
 | 405 | `method_not_allowed` | `/api/*` 上使用 GET/OPTIONS 以外的方法（响应带 `Allow: GET, OPTIONS`；CORS 头遵循统一来源白名单策略） |
 | 500 | `internal_error` | 未预期错误（消息不应泄露堆栈/本机敏感信息） |
@@ -247,13 +250,13 @@ export interface ObjectResponse {
 export interface HealthResponse {
   status: "ok";
   name: "mygit";
-  version: "0.1.1";
+  version: "0.1.2";
   api_version: 1;
 }
 
 export interface ErrorResponse {
   error: {
-    code: "invalid_request" | "not_a_git_repo" | "not_found" | "method_not_allowed" | "internal_error";
+    code: "invalid_request" | "not_a_git_repo" | "forbidden" | "not_found" | "method_not_allowed" | "internal_error";
     message: string;
     detail?: string;
   };
@@ -267,7 +270,7 @@ export interface ErrorResponse {
 服务存活探针。
 
 ```json
-{"status":"ok","name":"mygit","version":"0.1.1","api_version":1}
+{"status":"ok","name":"mygit","version":"0.1.2","api_version":1}
 ```
 
 ### 4.2 `GET /api/repo`
@@ -476,6 +479,19 @@ export interface ErrorResponse {
 - 文本超过 200,000 字节：截断到字符边界，`truncated: true`；`binary: true` 时 `text: null`、`truncated: false`。
 - 错误：格式非法/前缀 <4 位 → `400 invalid_request`；前缀歧义 → `400 invalid_request`；不存在 → `404 not_found`。
 
+### 4.8 `GET /api/session`
+
+同源前端的令牌引导端点；仍需通过 Host 校验，但本身不要求 `X-Mygit-Token`。
+
+```json
+{"token":"<32-byte-url-safe-random-token>"}
+```
+
+- `Cache-Control: no-store`；除 `token` 外不返回其他字段。
+- 生产页面由 `mygit web` 托管时，token 已注入 `index.html` 的 `<meta name="mygit-api-token" content="...">`，无需额外请求本端点。
+- Vite 开发页由开发服务器提供，没有注入 meta；前端首次请求前调用本端点（开发代理保留同源路径并改写 Host）。token 缓存在模块内存中，不写 localStorage。
+- token 每次 `create_server` / 进程启动重新随机生成，重启后旧页面需刷新。它用于 DNS rebinding 防护，不替代公网部署所需的多用户认证。
+
 ## 5. 静态资源与 SPA 回退
 
 - `GET /` → `frontend/dist/index.html`。
@@ -484,7 +500,7 @@ export interface ErrorResponse {
 - 带扩展名但不存在的静态资源 → `404`（非 JSON，纯文本即可）。
 - `/api` 与 `/api/*` 永不走 SPA 回退；未知 API 路由返回 JSON `404 not_found`。
 - 防目录穿越：拒绝 `..`、编码后的 `%2e%2e` 越界；只允许读取 `frontend/dist` 内文件。
-- HTML 不缓存或 `no-cache`；带 hash 的 assets 可长缓存（可选）。
+- HTML 返回 `Cache-Control: no-store`，并在 `</head>` 前注入当前进程的 `mygit-api-token` meta；带 hash 的 assets 可长缓存（可选），不得包含 token。
 - `frontend/dist` 不存在时：`/` 返回 `503` + 可读文本提示（先执行 `cd frontend && npm run build`），`/api/*` 仍正常工作。
 
 ## 6. 前端集成要求（给 frontend/ 实现）
@@ -492,8 +508,8 @@ export interface ErrorResponse {
 - 技术栈：**Vite + React + TypeScript**；测试用 **Vitest + @testing-library/react（jsdom）**；不引入 UI 框架依赖也可以，样式手写 CSS 即可。
 - **只允许修改 `frontend/` 目录**；根目录/`backend/`/`docs/` 一律不动。
 - 必须提供脚本：`dev`、`build`、`test`（非 watch，退出码 0）、`typecheck`；`npm test` 与 `npm run build` 必须通过。
-- `vite.config.ts`：`server.proxy` 将 `/api` 代理到 `http://127.0.0.1:8765`；构建输出到 `frontend/dist`；`base: '/'`。
-- 只用相对 `/api` 路径；不能依赖后端未在本文档中出现的字段；不能引用外部网络资源（CDN、在线字体、外链图片）。
+- `vite.config.ts`：`server.proxy` 将 `/api` 代理到 `http://127.0.0.1:8765` 并 `changeOrigin: true`；构建输出到 `frontend/dist`；`base: '/'`。
+- 只用相对 `/api` 路径；所有 API `GET` 携带 `X-Mygit-Token`（优先读取页面 meta，开发页缺失时从同源 `/api/session` 引导）；不能依赖后端未在本文档中出现的字段；不能引用外部网络资源（CDN、在线字体、外链图片）。
 - 路由（History API；刷新直达必须可用）：
   - `/`：提交图；
   - `/commit/:hash`：提交详情 + diff；
@@ -522,6 +538,7 @@ npm run build
 
 | key | 对应 |
 |---|---|
+| `session` | `GET /api/session`（示例 token，仅示意） |
 | `health` | `GET /api/health` |
 | `repo` | `GET /api/repo` |
 | `commits` | `GET /api/commits?branch=main&limit=50`（含 merge 与分支标签） |

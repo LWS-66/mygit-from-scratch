@@ -86,7 +86,7 @@ class WebApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(
             payload,
-            {"status": "ok", "name": "mygit", "version": "0.1.1", "api_version": 1},
+            {"status": "ok", "name": "mygit", "version": "0.1.2", "api_version": 1},
         )
         self.assertEqual(headers["content-type"], "application/json; charset=utf-8")
         # Default policy: no CORS headers at all (no wildcard).
