@@ -223,6 +223,8 @@ npm run build
 
 覆盖：提交图直接父子边布局（线性/分叉汇聚/merge/复用泳道/截断悬空边，端点坐标与节点一致）、分支切换与编码、`?branch=<tag|hash>` 的文件树入口、提交详情默认选中/切换 diff、binary/空 patch/truncated/renamed、mode-only 与 `\ No newline at end of file` 展示、文件树导航/面包屑/中文空格路径、对象浏览、404/500/网络错误、空仓库、路由前进后退与可访问性、无 DOM 嵌套警告。
 
+前端测试固定 `Asia/Shanghai` 时区，避免 UTC CI runner 与本地日期断言不一致；应用运行时仍按浏览器本地时区显示。
+
 **一键验收**：
 
 ```powershell

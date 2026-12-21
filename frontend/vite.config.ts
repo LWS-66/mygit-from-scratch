@@ -1,6 +1,15 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 
+// Fixed-offset fixtures in the renderer tests use Beijing time expectations.
+// Pin the test process before Vitest starts its workers so the suite is
+// deterministic on CI runners (which default to UTC); production formatting
+// still uses the viewer's local timezone.
+const nodeProcess = (
+  globalThis as unknown as { process: { env: Record<string, string | undefined> } }
+).process;
+nodeProcess.env.TZ = "Asia/Shanghai";
+
 // Base is "/" so that SPA routes such as /commit/<hash> and /tree/<rev> work
 // behind the mygit web server, which serves `frontend/dist` and falls back to
 // index.html for extension-less paths.

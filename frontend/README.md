@@ -166,6 +166,7 @@ History API 路由（刷新直达可用，由后端 SPA 回退到 `index.html` �
 ## 测试
 
 - 运行：`npm test`（= `vitest run`，jsdom 环境，`src/**/*.test.{ts,tsx}`）。
+- **测试时区固定**：`vite.config.ts` 在 Vitest 启动前设置 `TZ=Asia/Shanghai`，保证日期断言在 UTC CI runner 上也稳定；生产页面仍按浏览器本地时区格式化时间。
 - **不访问真实网络**：`src/test/setup.ts` 默认把 `fetch` 替换为抛错桩；每个测试用 `routeFetch()` / `installFetchMock()` 注入 mock。fixtures 位于 `src/test/fixtures.ts`，结构与 `docs/api-contract.md` 一致，不依赖 `docs/api-mock.json` 的具体文件名。
 - `routeFetch` 匹配顺序：完整 URL（含 query）→ `path?query`（URL 的 query 必须包含 key 的所有参数，允许额外参数，如 `?branch=...&limit=50`）→ 精确 pathname → `~正则`；值可以是单个响应、响应数组（顺序消费，最后一个重复）或 `(url) => response`。
 - 覆盖范围（共 129 条；本机 `npm test` 全过，0 `validateDOMNesting` / 0 React 警告）：
