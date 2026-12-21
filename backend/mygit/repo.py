@@ -12,6 +12,9 @@ from __future__ import annotations
 import heapq
 import ntpath
 import os
+import shutil
+import stat
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -124,6 +127,18 @@ class RepoLocation:
     git_dir: Path
     common_dir: Path
     is_bare: bool
+
+
+@dataclass
+class _CheckoutBackup:
+    backup_dir: Path
+    entries: dict[str, tuple[str, object]]
+    original_dirs: dict[str, tuple[int, int, int]]
+    index_backup: Path | None
+    head_backup: Path
+    branch_path: Path | None
+    branch_backup: Path | None
+    branch_existed: bool
 
 
 def _parse_gitdir_file(git_file: Path) -> Path:
@@ -1110,6 +1125,185 @@ class Repository:
                 break
             current = current.parent
 
+    def _begin_checkout_backup(self, index: Index, branch_path: Path | None) -> _CheckoutBackup:
+        """Snapshot everything checkout can mutate, before its first write."""
+        worktree = self._require_worktree()
+        backup_dir = Path(tempfile.mkdtemp(prefix=".mygit-checkout-backup-", dir=self.git_dir))
+        try:
+            files_root = backup_dir / "files"
+            files_root.mkdir()
+            entries: dict[str, tuple[str, object]] = {}
+            for rel in index.entries:
+                absolute = worktree / rel
+                if absolute.is_symlink():
+                    kind = "symlink_dir" if absolute.is_dir() else "symlink"
+                    entries[rel] = (kind, os.readlink(absolute))
+                elif absolute.is_file():
+                    saved = files_root.joinpath(*rel.split("/"))
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(absolute, saved)
+                    entries[rel] = ("file", saved)
+                else:
+                    entries[rel] = ("missing", None)
+
+            original_dirs: dict[str, tuple[int, int, int]] = {}
+            for dirpath, dirnames, _filenames in os.walk(worktree):
+                base = Path(dirpath)
+                kept: list[str] = []
+                for name in dirnames:
+                    candidate = base / name
+                    if _is_reserved_path(name) or candidate.is_symlink():
+                        continue
+                    kept.append(name)
+                    info = candidate.stat()
+                    original_dirs[candidate.relative_to(worktree).as_posix()] = (
+                        stat.S_IMODE(info.st_mode),
+                        info.st_atime_ns,
+                        info.st_mtime_ns,
+                    )
+                dirnames[:] = kept
+
+            metadata_root = backup_dir / "metadata"
+            metadata_root.mkdir()
+            head_backup = metadata_root / "HEAD"
+            shutil.copy2(self.git_dir / "HEAD", head_backup)
+            index_path = self.git_dir / "index.mygit.json"
+            index_backup: Path | None = None
+            if index_path.is_file():
+                index_backup = metadata_root / "index.mygit.json"
+                shutil.copy2(index_path, index_backup)
+            branch_existed = bool(branch_path and (branch_path.exists() or branch_path.is_symlink()))
+            branch_backup: Path | None = None
+            if branch_path is not None and branch_existed:
+                branch_backup = metadata_root / "branch"
+                shutil.copy2(branch_path, branch_backup)
+            return _CheckoutBackup(
+                backup_dir=backup_dir,
+                entries=entries,
+                original_dirs=original_dirs,
+                index_backup=index_backup,
+                head_backup=head_backup,
+                branch_path=branch_path,
+                branch_backup=branch_backup,
+                branch_existed=branch_existed,
+            )
+        except BaseException:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            raise
+
+    def _rollback_checkout(self, backup: _CheckoutBackup, target_flat: dict[str, tuple[str, str]]) -> None:
+        """Best-effort restore of worktree, index, HEAD and a newly created branch."""
+        worktree = self._require_worktree()
+        errors: list[str] = []
+
+        # Remove files/symlinks written for the target, deepest first.  A path
+        # that is still an original directory (failure happened before its
+        # replacement) is left for normal restoration below.
+        for rel in sorted(target_flat, key=lambda value: (value.count("/"), len(value)), reverse=True):
+            try:
+                absolute = self._checkout_absolute(rel)
+                if absolute.is_symlink() or absolute.is_file():
+                    absolute.unlink()
+            except Exception as exc:
+                errors.append(f"remove target '{rel}': {exc}")
+
+        target_dirs: set[str] = set()
+        for rel in target_flat:
+            for parent in Path(rel).parents:
+                if str(parent) != ".":
+                    target_dirs.add(parent.as_posix())
+        for rel_dir in sorted(target_dirs, key=lambda value: (value.count("/"), len(value)), reverse=True):
+            if rel_dir in backup.original_dirs:
+                continue
+            try:
+                absolute = worktree / rel_dir
+                if absolute.is_dir() and not absolute.is_symlink():
+                    absolute.rmdir()
+            except OSError:
+                # It may still contain an original directory/file that was not
+                # removed yet; restoration below is authoritative.
+                pass
+
+        for rel_dir in sorted(backup.original_dirs, key=lambda value: (value.count("/"), len(value))):
+            try:
+                (worktree / rel_dir).mkdir(parents=True, exist_ok=True)
+            except Exception as exc:
+                errors.append(f"restore directory '{rel_dir}': {exc}")
+
+        for rel, (kind, saved) in sorted(backup.entries.items(), key=lambda item: (item[0].count("/"), item[0])):
+            if kind == "missing":
+                continue
+            try:
+                absolute = self._checkout_absolute(rel)
+                if absolute.is_symlink() or absolute.is_file():
+                    absolute.unlink()
+                elif absolute.is_dir():
+                    raise OSError("a directory still occupies the original file path")
+                absolute.parent.mkdir(parents=True, exist_ok=True)
+                if kind == "file":
+                    shutil.copy2(saved, absolute)
+                elif kind in ("symlink", "symlink_dir"):
+                    os.symlink(saved, absolute, target_is_directory=(kind == "symlink_dir"))
+            except Exception as exc:
+                errors.append(f"restore original '{rel}': {exc}")
+
+        # Restore directory permissions and timestamps only after children
+        # exist: restrictive modes such as 0500/0700 must not block rollback
+        # writes, and creating children changes their parent's mtime.
+        for rel_dir in sorted(
+            backup.original_dirs, key=lambda value: (value.count("/"), len(value)), reverse=True
+        ):
+            mode, atime_ns, mtime_ns = backup.original_dirs[rel_dir]
+            absolute = worktree / rel_dir
+            try:
+                os.chmod(absolute, mode)
+            except Exception as exc:
+                errors.append(f"restore directory mode '{rel_dir}': {exc}")
+            try:
+                os.utime(absolute, ns=(atime_ns, mtime_ns))
+            except Exception as exc:
+                errors.append(f"restore directory times '{rel_dir}': {exc}")
+
+        index_path = self.git_dir / "index.mygit.json"
+        try:
+            if backup.index_backup is None:
+                index_path.unlink(missing_ok=True)
+            else:
+                shutil.copy2(backup.index_backup, index_path)
+        except Exception as exc:
+            errors.append(f"restore index: {exc}")
+        try:
+            shutil.copy2(backup.head_backup, self.git_dir / "HEAD")
+        except Exception as exc:
+            errors.append(f"restore HEAD: {exc}")
+        if backup.branch_path is not None and not backup.branch_existed:
+            try:
+                branch_path = backup.branch_path
+                if branch_path.exists() or branch_path.is_symlink():
+                    branch_path.unlink()
+                heads = self.common_dir / "refs" / "heads"
+                current = branch_path.parent
+                while current != heads and heads in current.parents:
+                    try:
+                        current.rmdir()
+                    except OSError:
+                        break
+                    current = current.parent
+            except Exception as exc:
+                errors.append(f"remove newly created branch: {exc}")
+        elif backup.branch_path is not None and backup.branch_backup is not None:
+            try:
+                shutil.copy2(backup.branch_backup, backup.branch_path)
+            except Exception as exc:
+                errors.append(f"restore branch ref: {exc}")
+
+        if errors:
+            raise MyGitError(
+                "checkout rollback was incomplete; backup retained at "
+                f"'{backup.backup_dir}': " + "; ".join(errors)
+            )
+        shutil.rmtree(backup.backup_dir, ignore_errors=True)
+
     def checkout(self, target: str, *, create: bool = False) -> dict:
         self._require_worktree()
         state = self.refs.head()
@@ -1195,36 +1389,54 @@ class Repository:
             self._probe_symlink_support()
 
         # ---- all validation is done; mutations start here -----------------
-        # Remove files tracked on the current side that do not exist on the
-        # target side first, so a file can be replaced by a directory (or vice
-        # versa) without tripping over the old working-tree layout.
-        for path in sorted(removed_paths):
-            if _is_reserved_path(path):
-                raise MyGitError(f"refusing to remove reserved path '{path}'")
-            absolute = self._checkout_absolute(path)
-            if absolute.exists() or absolute.is_symlink():
-                try:
-                    absolute.unlink()
-                except OSError:
-                    pass
-                self._remove_empty_dirs(absolute.parent)
+        branch_path = (
+            self.common_dir.joinpath("refs", "heads", *branch_name.split("/"))
+            if create and branch_name is not None
+            else None
+        )
+        backup = self._begin_checkout_backup(index, branch_path)
+        try:
+            # Remove files tracked on the current side that do not exist on
+            # the target side first, so a file can be replaced by a directory
+            # (or vice versa) without tripping over the old worktree layout.
+            for path in sorted(removed_paths):
+                if _is_reserved_path(path):
+                    raise MyGitError(f"refusing to remove reserved path '{path}'")
+                absolute = self._checkout_absolute(path)
+                if absolute.exists() or absolute.is_symlink():
+                    try:
+                        absolute.unlink()
+                    except OSError as exc:
+                        raise MyGitError(f"cannot remove tracked file '{path}': {exc}") from exc
+                    self._remove_empty_dirs(absolute.parent)
 
-        for path, (mode, sha) in target_flat.items():
-            self._write_worktree_file(path, mode, sha)
+            for path, (mode, sha) in target_flat.items():
+                self._write_worktree_file(path, mode, sha)
 
-        index.clear()
-        for path, (mode, sha) in target_flat.items():
-            index.set_entry(path, mode, sha)
-        index.save()
+            index.clear()
+            for path, (mode, sha) in target_flat.items():
+                index.set_entry(path, mode, sha)
+            index.save()
 
-        # `checkout -b` creates the branch only after the worktree and index
-        # were updated, so a failed checkout never leaves a new branch behind.
-        if create and branch_name is not None:
-            self.refs.write_branch(branch_name, commit_hash)
-        if branch_name is not None:
-            self.refs.write_head_symbolic(branch_name)
+            # `checkout -b` creates the branch only after the worktree and
+            # index were updated, so a failed checkout never leaves a new
+            # branch behind.
+            if create and branch_name is not None:
+                self.refs.write_branch(branch_name, commit_hash)
+            if branch_name is not None:
+                self.refs.write_head_symbolic(branch_name)
+            else:
+                self.refs.write_head_detached(commit_hash)
+        except BaseException as exc:
+            try:
+                self._rollback_checkout(backup, target_flat)
+            except Exception as rollback_exc:
+                raise MyGitError(
+                    f"checkout failed ({exc}) and could not be fully rolled back: {rollback_exc}"
+                ) from exc
+            raise
         else:
-            self.refs.write_head_detached(commit_hash)
+            shutil.rmtree(backup.backup_dir, ignore_errors=True)
 
         return {
             "target": target,
