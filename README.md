@@ -57,7 +57,7 @@
 **环境**：Python ≥ 3.10（实测 3.15）、Node.js ≥ 20 + npm（实测 Node 26 / npm 11；仅构建前端需要）。
 
 ```powershell
-git clone <你的仓库地址> mygit
+git clone https://github.com/LWS-66/mygit-from-scratch.git mygit
 cd mygit
 
 # 1) 构建前端（只需一次；产物在 frontend/dist）
